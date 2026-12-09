@@ -13,7 +13,7 @@ import urllib.request
 from pathlib import Path
 
 VERSION = "dev"  # GitHub Actions writes the release number here (e.g. "1.0.0") before building
-REPO = "pixelcubeteamwork2-del/pixshare"
+REPO = "pixelcubepc05-lgtm/pixshare"
 API = f"https://api.github.com/repos/{REPO}/releases/latest"
 MAX_EXE_BYTES = 400 * 1024 * 1024
 CHECK_EVERY = 6 * 3600
