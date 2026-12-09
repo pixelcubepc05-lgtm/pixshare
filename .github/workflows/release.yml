@@ -34,8 +34,13 @@ jobs:
       - name: Fingerprint
         shell: bash
         run: cd dist && sha256sum PixShare.exe > PixShare.exe.sha256 && cat PixShare.exe.sha256
+      - name: Build PixShare-Setup.exe
+        shell: bash
+        run: |
+          choco install innosetup -y --no-progress
+          MSYS_NO_PATHCONV=1 "/c/Program Files (x86)/Inno Setup 6/ISCC.exe" -Q "/DAppVersion=${GITHUB_REF_NAME#v}" installer.iss
       - name: Publish the release
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
-        run: gh release create "$GITHUB_REF_NAME" dist/PixShare.exe dist/PixShare.exe.sha256 --title "PixShare $GITHUB_REF_NAME" --generate-notes
+        run: gh release create "$GITHUB_REF_NAME" dist/PixShare.exe dist/PixShare.exe.sha256 dist/PixShare-Setup.exe --title "PixShare $GITHUB_REF_NAME" --generate-notes

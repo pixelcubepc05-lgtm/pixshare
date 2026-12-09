@@ -231,6 +231,8 @@ git push origin main v1.0.1
 
 GitHub Actions (`.github/workflows/release.yml`) builds `PixShare.exe` on GitHub, writes the version into `updater.py`, and publishes the exe plus `PixShare.exe.sha256`.
 
+It also builds **`PixShare-Setup.exe`** (`installer.iss`, Inno Setup): the file to give new people. It installs for the current user, with no admin prompt, into `%LOCALAPPDATA%\Programs\PixShare`, adds Start menu and optional desktop shortcuts, and appears in Apps for uninstalling. Review pictures are kept on uninstall.
+
 **On each PC:** within 6 hours (or at the next start), PixShare shows **Update available → Install**. It downloads over HTTPS, refuses the file unless its SHA-256 matches, swaps the exe (the old one is kept as `PixShare.old.exe` until the next start) and restarts. Running from source (`python pixshare.py`) never updates itself.
 
 Keep 2FA on the GitHub account: whoever can push a tag here can update every PC.
