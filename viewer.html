@@ -1,0 +1,649 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>PixShare</title>
+<style>
+  :root { --bg: #f3f2fa; --panel: #fff; --soft: #f6f5fd; --line: #ebe9f5; --text: #1c1b2e; --muted: #8a89a3; --violet: #7c5cff;
+          --brand: linear-gradient(135deg, #7c5cff, #22d3ee); --danger: #f04452;
+          --tint: #efebff; --body: #4b4a63; --blob1: #c9bcff; --blob2: #b6f0fa; --dots: #d9d4f7; }
+  /* Dark theme follows the phone or PC setting */
+  @media (prefers-color-scheme: dark) {
+    :root { --bg: #0f0e17; --panel: #1a1927; --soft: #232232; --line: #2d2b40; --text: #eceaf6; --muted: #8f8ca8;
+            --tint: #2a2550; --body: #c4c1d6; --blob1: #3b2a8a; --blob2: #0e5566; --dots: #3a3560; color-scheme: dark; }
+  }
+  * { box-sizing: border-box; margin: 0; }
+  html, body { height: 100%; background: #000; color: var(--text); font: 14px/1.45 "Segoe UI", system-ui, -apple-system, Roboto, Arial, sans-serif; overflow: hidden; }
+  button, input, select { font: inherit; color: inherit; }
+  button { border: 0; background: none; cursor: pointer; }
+  button:focus-visible, select:focus-visible { outline: 2px solid var(--violet); outline-offset: 2px; }
+  video { position: fixed; inset: 0; width: 100%; height: 100%; object-fit: contain; background: #000; }
+
+  /* Ask name / Waiting / Message */
+  .screen { position: fixed; inset: 0; display: none; place-items: center; padding: 24px; background: var(--bg); overflow: hidden; }
+  .screen::before, .screen::after { content: ""; position: absolute; border-radius: 50%; filter: blur(60px); opacity: .45; pointer-events: none; }
+  .screen::before { width: 420px; height: 420px; background: var(--blob1); top: -140px; left: -120px; }
+  .screen::after { width: 360px; height: 360px; background: var(--blob2); bottom: -140px; right: -100px; }
+  .screen.on { display: grid; }
+  .box { position: relative; z-index: 1; width: min(400px, 100%); text-align: center; background: var(--panel); border-radius: 28px; padding: 34px 28px 28px;
+         box-shadow: 0 1px 2px rgba(28,27,46,.04), 0 20px 50px rgba(28,27,46,.08); animation: pop .25s ease-out; }
+  @keyframes pop { from { transform: translateY(8px); opacity: 0; } }
+  .avatar { width: 76px; height: 76px; border-radius: 50%; margin: 0 auto 18px; display: grid; place-items: center; font-weight: 600; font-size: 26px; color: #fff;
+            background: var(--brand); position: relative; box-shadow: 0 0 0 7px var(--tint); }
+  .avatar.ring::after { content: ""; position: absolute; inset: -12px; border-radius: 50%; border: 3px solid var(--violet); border-top-color: transparent; border-left-color: transparent; animation: spin 1s linear infinite; }
+  @keyframes spin { to { transform: rotate(360deg); } }
+  h2 { font-size: 21px; font-weight: 600; margin-bottom: 6px; }
+  p { color: var(--muted); margin-bottom: 22px; }
+  p b { color: var(--text); }
+  .btn { display: inline-flex; align-items: center; justify-content: center; gap: 8px; border-radius: 14px; padding: 13px 22px; font-weight: 600; font-size: 15px; min-height: 48px; }
+  .btn-primary { background: var(--brand); color: #fff; box-shadow: 0 8px 20px rgba(124,92,255,.3); width: 100%; }
+  .btn-primary:hover { filter: brightness(1.06); }
+  .btn-ghost { background: var(--soft); color: var(--body); width: 100%; }
+  .btn-ghost:hover { background: var(--line); }
+  input.name { width: 100%; background: var(--soft); border: 1px solid var(--line); border-radius: 14px; padding: 13px 16px; margin-bottom: 12px; text-align: center; font-size: 16px; color: var(--text); }
+  input.name:focus { outline: 2px solid var(--violet); border-color: transparent; background: var(--panel); }
+  .steps { display: flex; justify-content: center; gap: 6px; margin: -8px 0 20px; }
+  .steps i { width: 6px; height: 6px; border-radius: 50%; background: var(--dots); animation: blink 1.2s infinite; }
+  .steps i:nth-child(2) { animation-delay: .2s; } .steps i:nth-child(3) { animation-delay: .4s; }
+  @keyframes blink { 50% { background: var(--violet); } }
+  .brandmark { position: fixed; left: 0; right: 0; bottom: 18px; display: flex; align-items: center; justify-content: center; gap: 8px; font-size: 13px; font-weight: 600; color: var(--muted); z-index: 2; }
+  .brandmark span { width: 22px; height: 22px; border-radius: 7px; background: var(--brand); display: grid; place-items: center; color: #fff; }
+  .brandmark svg { width: 13px; height: 13px; }
+
+  /* Live bar: dark glass so it reads on top of any screen content */
+  .bar { position: fixed; top: 12px; left: 50%; transform: translateX(-50%); display: none; align-items: center; gap: 8px; padding: 6px 6px 6px 14px;
+         background: rgba(20,19,34,.78); backdrop-filter: blur(14px); -webkit-backdrop-filter: blur(14px); border: 1px solid rgba(255,255,255,.12);
+         border-radius: 999px; transition: opacity .3s; z-index: 5; white-space: nowrap; color: #fff; box-shadow: 0 10px 30px rgba(0,0,0,.35); }
+  .bar.on { display: flex; }
+  .bar.hide { opacity: 0; pointer-events: none; }
+  .live { display: flex; align-items: center; gap: 8px; font-weight: 600; max-width: 180px; }
+  .live .owner { overflow: hidden; text-overflow: ellipsis; }
+  .live i { width: 8px; height: 8px; border-radius: 50%; background: var(--danger); flex: none; animation: pulse 1.4s infinite; }
+  @keyframes pulse { 0% { box-shadow: 0 0 0 0 rgba(240,68,82,.8); } 100% { box-shadow: 0 0 0 8px rgba(240,68,82,0); } }
+  .bar .muted { color: rgba(255,255,255,.6); font-size: 12px; font-variant-numeric: tabular-nums; padding-right: 4px; }
+  .bar .sep { width: 1px; height: 20px; background: rgba(255,255,255,.15); }
+  .chip { display: inline-flex; align-items: center; gap: 6px; padding: 7px 13px; border-radius: 999px; background: rgba(255,255,255,.1); font-size: 13px; font-weight: 600; min-height: 34px; }
+  .chip:hover { background: rgba(255,255,255,.18); }
+  .chip.accent { background: var(--brand); }
+  .chip.stop { background: var(--danger); }
+  .chip.stop:hover { background: #d93542; }
+  .chip svg { width: 15px; height: 15px; flex: none; }
+  .bar select { appearance: none; -webkit-appearance: none; background: rgba(255,255,255,.1); border: 0; border-radius: 999px; color: #fff; font-size: 13px; font-weight: 600;
+                padding: 7px 28px 7px 13px; min-height: 34px; cursor: pointer;
+                background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='white' stroke-width='2.5' stroke-linecap='round'%3E%3Cpath d='m6 9 6 6 6-6'/%3E%3C/svg%3E");
+                background-repeat: no-repeat; background-position: right 10px center; background-size: 12px; }
+  .bar select:hover { background-color: rgba(255,255,255,.18); }
+  .bar select option { background: #1c1b2e; color: #fff; }
+
+  /* Annotate: draw on the live picture; the owner sees the marks on their own screen */
+  .review { position: fixed; inset: 0; z-index: 8; display: none; }
+  .review.on { display: block; }
+  #ink { position: absolute; touch-action: none; }
+  .review[data-tool="pen"] #ink, .review[data-tool="shape"] #ink, .review[data-tool="comment"] #ink { cursor: crosshair; }
+  .review[data-tool="text"] #ink { cursor: text; }
+  .review[data-tool="select"] #ink { cursor: default; }
+  .tools, .shape-menu, .review-note { position: fixed; z-index: 9; background: rgba(20,19,34,.86); backdrop-filter: blur(14px); -webkit-backdrop-filter: blur(14px);
+           border: 1px solid rgba(255,255,255,.12); color: #fff; box-shadow: 0 10px 30px rgba(0,0,0,.4); }
+  .tools { bottom: 16px; left: 50%; transform: translateX(-50%); display: flex; align-items: center; gap: 4px; padding: 6px; border-radius: 16px; flex-wrap: wrap; justify-content: center; width: max-content; max-width: calc(100vw - 16px); }
+  .tool { width: 38px; height: 38px; border-radius: 11px; display: grid; place-items: center; color: rgba(255,255,255,.85); position: relative; }
+  .tool:hover { background: rgba(255,255,255,.1); color: #fff; }
+  .tool.on { background: rgba(124,92,255,.35); color: #fff; }
+  .tool svg { width: 19px; height: 19px; }
+  .tool:disabled { opacity: .35; cursor: default; background: none; }
+  .tools .sep { width: 1px; height: 24px; background: rgba(255,255,255,.15); margin: 0 4px; }
+  .swatch { width: 22px; height: 22px; border-radius: 50%; border: 2px solid rgba(255,255,255,.25); margin: 0 2px; }
+  .swatch.on { border-color: #fff; box-shadow: 0 0 0 2px rgba(124,92,255,.8); }
+  .tools .done { height: 38px; padding: 0 14px; border-radius: 11px; font-weight: 600; font-size: 13px; background: rgba(255,255,255,.1); }
+  .tools .done:hover { background: rgba(255,255,255,.18); }
+  .tools .send { height: 38px; padding: 0 14px; border-radius: 11px; font-weight: 600; font-size: 13px; background: var(--brand); display: inline-flex; align-items: center; gap: 7px; }
+  .tools .send svg { width: 16px; height: 16px; }
+  .tools .send:disabled { opacity: .5; cursor: default; }
+  .shape-menu { bottom: 70px; padding: 6px; border-radius: 14px; min-width: 170px; }
+  .shape-menu button { display: flex; align-items: center; gap: 12px; width: 100%; padding: 8px 12px; border-radius: 9px; color: rgba(255,255,255,.9); font-size: 14px; }
+  .shape-menu button:hover, .shape-menu button.on { background: rgba(255,255,255,.12); color: #fff; }
+  .shape-menu svg { width: 18px; height: 18px; }
+  .review-note { top: 14px; left: 50%; transform: translateX(-50%); padding: 7px 14px; border-radius: 999px; font-size: 12.5px; color: rgba(255,255,255,.8); white-space: nowrap; display: flex; align-items: center; gap: 8px; }
+  .review-note i { width: 8px; height: 8px; border-radius: 50%; background: #22c55e; flex: none; }
+  .review-note.warn { background: rgba(240,68,82,.9); color: #fff; }
+  .review-note.warn i { background: #fff; }
+  .text-in { position: fixed; z-index: 10; min-width: 160px; background: rgba(20,19,34,.9); color: #fff; border: 2px solid var(--violet); border-radius: 8px; padding: 4px 8px; font-weight: 700; outline: 0; }
+  .text-in.comment { min-width: 260px; font-weight: 500; background: #fff; color: #1c1b2e; border-radius: 10px; padding: 8px 10px; }
+  .vtoast { position: fixed; left: 50%; bottom: 80px; transform: translate(-50%, 10px); opacity: 0; z-index: 12; background: #1c1b2e; color: #fff; padding: 10px 18px;
+            border-radius: 999px; font-weight: 500; pointer-events: none; transition: .2s; box-shadow: 0 10px 30px rgba(0,0,0,.4); }
+  .vtoast.on { opacity: 1; transform: translate(-50%, 0); }
+
+  /* Phones */
+  @media (max-width: 640px) {
+    .review-note, .tools .send span { display: none; }
+    .bar { top: max(8px, env(safe-area-inset-top)); left: 8px; right: 8px; transform: none; flex-wrap: wrap; justify-content: center; border-radius: 22px; padding: 8px; row-gap: 8px; }
+    .live { flex-basis: 100%; justify-content: center; max-width: none; }
+    .bar .sep, .chip .lbl { display: none; }
+    .box { padding: 28px 20px 22px; }
+  }
+</style>
+</head>
+<body>
+<video id="v" autoplay playsinline muted></video>
+
+<div class="screen" id="askName">
+  <div class="box">
+    <div class="avatar" id="ownerAvatar1"></div>
+    <h2>View <span class="owner"></span>'s screen</h2>
+    <p>Type your name so they know who is asking.</p>
+    <input class="name" id="nameInput" maxlength="40" placeholder="Your name" autocomplete="name">
+    <button class="btn btn-primary" id="askBtn">Ask to view</button>
+  </div>
+</div>
+
+<div class="screen" id="waiting">
+  <div class="box">
+    <div class="avatar ring" id="ownerAvatar2"></div>
+    <h2>Waiting for <span class="owner"></span></h2>
+    <p>They need to press <b>Allow</b> on their PC.</p>
+    <div class="steps"><i></i><i></i><i></i></div>
+    <button class="btn btn-ghost" id="cancelBtn">Cancel</button>
+  </div>
+</div>
+
+<div class="screen" id="message">
+  <div class="box">
+    <div class="avatar" id="ownerAvatar3"></div>
+    <h2 id="msgTitle"></h2>
+    <p id="msgText"></p>
+    <button class="btn btn-primary" id="againBtn">Ask again</button>
+  </div>
+</div>
+<div class="brandmark" id="brandmark"><span><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="12" rx="2"/><path d="M8 20h8M12 16v4"/></svg></span>PixShare</div>
+
+<div class="bar" id="bar">
+  <span class="live"><i></i><span class="owner"></span></span>
+  <span class="muted" id="quality"></span>
+  <span class="sep"></span>
+  <select id="qualitySel" title="Quality" aria-label="Quality">
+    <option value="2160">4K</option><option value="1440">1440p</option><option value="1080" selected>1080p</option>
+    <option value="720">720p</option><option value="540">540p</option><option value="360">360p</option>
+  </select>
+  <select id="fpsSel" title="Frames per second" aria-label="Frames per second">
+    <option value="60">60 fps</option><option value="30" selected>30 fps</option><option value="24">24 fps</option>
+    <option value="15">15 fps</option><option value="10">10 fps</option>
+  </select>
+  <button class="chip accent" id="soundBtn" hidden>
+    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M11 5 6 9H2v6h4l5 4V5Z"/><path d="M15.5 8.5a5 5 0 0 1 0 7M19 5a10 10 0 0 1 0 14"/></svg>
+    <span>Sound on</span>
+  </button>
+  <button class="chip" id="fullBtn" title="Full screen (F)" aria-label="Full screen">
+    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M8 3H5a2 2 0 0 0-2 2v3M21 8V5a2 2 0 0 0-2-2h-3M3 16v3a2 2 0 0 0 2 2h3M16 21h3a2 2 0 0 0 2-2v-3"/></svg>
+    <span class="lbl">Full screen</span>
+  </button>
+  <button class="chip" id="reviewBtn" title="Draw and comment on their screen (R)" aria-label="Annotate their screen">
+    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 20h9"/><path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4Z"/></svg>
+    <span class="lbl">Annotate</span>
+  </button>
+  <button class="chip stop" id="stopBtn" title="Stop viewing" aria-label="Stop viewing">
+    <svg viewBox="0 0 24 24" fill="currentColor"><rect x="6" y="6" width="12" height="12" rx="2"/></svg>
+    <span>Stop</span>
+  </button>
+</div>
+
+<div class="review" id="review" data-tool="pen">
+  <canvas id="ink"></canvas>
+  <div class="review-note" id="reviewNote"></div>
+  <div class="shape-menu" id="shapeMenu" hidden>
+    <button data-shape="line"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M5 19 19 5"/></svg>Line</button>
+    <button data-shape="arrow"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M5 19 19 5M9 5h10v10"/></svg>Arrow</button>
+    <button data-shape="rect"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="4" y="4" width="16" height="16" rx="1.5"/></svg>Rectangle</button>
+    <button data-shape="ellipse"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="8"/></svg>Ellipse</button>
+    <button data-shape="step"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="9"/><path d="M11 9l2-1.5V16" stroke-linecap="round" stroke-linejoin="round"/></svg>Step</button>
+  </div>
+  <div class="tools" id="tools">
+    <button class="tool" data-tool="select" title="Select: move or delete a mark (V)" aria-label="Select"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round"><path d="M5 3l14 8-6 1.5L10 19Z"/></svg></button>
+    <button class="tool on" data-tool="pen" title="Pen (P)" aria-label="Pen"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4Z"/></svg></button>
+    <button class="tool" data-tool="shape" id="shapeTool" title="Shapes (S)" aria-label="Shapes"></button>
+    <button class="tool" data-tool="text" title="Text (T)" aria-label="Text"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M5 6V4h14v2M12 4v16M9 20h6"/></svg></button>
+    <button class="tool" data-tool="comment" title="Comment pin (C)" aria-label="Comment"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round"><path d="M21 11.5a8.5 8.5 0 0 1-12.4 7.6L3 21l1.9-5.6A8.5 8.5 0 1 1 21 11.5Z"/></svg></button>
+    <span class="sep"></span>
+    <span id="swatches"></span>
+    <span class="sep"></span>
+    <button class="tool" id="undoBtn" title="Undo (Ctrl+Z)" aria-label="Undo"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M9 14 4 9l5-5"/><path d="M4 9h11a5 5 0 0 1 0 10h-3"/></svg></button>
+    <button class="tool" id="redoBtn" title="Redo (Ctrl+Y)" aria-label="Redo"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m15 14 5-5-5-5"/><path d="M20 9H9a5 5 0 0 0 0 10h3"/></svg></button>
+    <button class="tool" id="clearBtn" title="Remove all marks" aria-label="Remove all marks"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 7h16M10 11v6M14 11v6M6 7l1 13h10l1-13M9 7V4h6v3"/></svg></button>
+    <span class="sep"></span>
+    <button class="send" id="sendPic" title="Send a full-quality picture of their screen with your marks"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M22 2 11 13M22 2l-7 20-4-9-9-4Z"/></svg><span>Send picture</span></button>
+    <button class="done" id="closeReview" title="Stop drawing and remove your marks">Done</button>
+  </div>
+</div>
+<div class="vtoast" id="vtoast" role="status"></div>
+
+<script>
+const OWNER = /*OWNER*/"";
+const $ = id => document.getElementById(id);
+const initials = n => n.split(/\s+/).filter(Boolean).slice(0, 2).map(w => w[0].toUpperCase()).join("") || "?";
+document.querySelectorAll(".owner").forEach(e => e.textContent = OWNER);
+const COLORS = [["#7c5cff", "#a78bfa"], ["#0ea5e9", "#22d3ee"], ["#f43f5e", "#fb7185"], ["#f59e0b", "#fbbf24"],
+                ["#10b981", "#34d399"], ["#8b5cf6", "#ec4899"], ["#3b82f6", "#818cf8"], ["#14b8a6", "#5eead4"]];
+let h = 0; for (const c of OWNER) h = (h * 31 + c.charCodeAt(0)) >>> 0;
+const [ca, cb] = COLORS[h % COLORS.length];
+["ownerAvatar1", "ownerAvatar2", "ownerAvatar3"].forEach(id => { $(id).textContent = initials(OWNER); $(id).style.background = `linear-gradient(135deg,${ca},${cb})`; });
+document.title = `${OWNER} · PixShare`;
+
+let pc, vid = null, abort = null, ended = false, screenSize = null;
+function show(id) {
+  ["askName", "waiting", "message"].forEach(s => $(s).classList.toggle("on", s === id));
+  $("brandmark").style.display = id ? "" : "none";
+  $("bar").classList.toggle("on", !id);
+}
+function message(title, text) { $("msgTitle").textContent = title; $("msgText").textContent = text; show("message"); }
+
+function myName() { return new URLSearchParams(location.search).get("name") || localStorage.getItem("pixshareName") || ""; }
+
+async function ask() {
+  ended = false;
+  show("waiting");
+  pc = new RTCPeerConnection({iceServers: []});
+  pc.addTransceiver("video", {direction: "recvonly"});
+  pc.addTransceiver("audio", {direction: "recvonly"});
+  const stream = new MediaStream();
+  $("v").srcObject = stream;
+  pc.ontrack = e => { stream.addTrack(e.track); if (e.track.kind === "audio") $("soundBtn").hidden = false; };
+  pc.onconnectionstatechange = () => {
+    if (pc.connectionState === "connected") { show(null); poke(); applySettings(); }
+    if (["failed", "closed", "disconnected"].includes(pc.connectionState) && !ended) {
+      ended = true; vid = null; pc.close();
+      if (reviewing) closeReview();
+      message(`${OWNER} stopped sharing`, "The viewing session has ended.");
+    }
+  };
+  await pc.setLocalDescription(await pc.createOffer());
+  await new Promise(r => { if (pc.iceGatheringState === "complete") r(); else pc.onicegatheringstatechange = () => pc.iceGatheringState === "complete" && r(); });
+  abort = new AbortController();
+  let res;
+  try {
+    res = await fetch("/offer", {method: "POST", body: JSON.stringify({...pc.localDescription.toJSON(), name: myName()}), signal: abort.signal});
+  } catch (e) {
+    ended = true; pc.close();
+    if (e.name !== "AbortError") message(`Can't reach ${OWNER}`, "Their PC may be off, or PixShare was closed.");
+    return;
+  }
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) {
+    ended = true; pc.close();
+    if (data.error === "timeout") message("No answer", `${OWNER} didn't respond in time.`);
+    else message("Request declined", `${OWNER} chose not to share right now.`);
+    return;
+  }
+  vid = data.vid; screenSize = data.screen;  // marks are drawn at the owner's real screen size
+  await pc.setRemoteDescription({sdp: data.sdp, type: data.type});
+}
+
+function start() {
+  if (!myName()) { show("askName"); $("nameInput").focus(); return; }
+  ask();
+}
+$("askBtn").onclick = () => {
+  const n = $("nameInput").value.trim();
+  if (!n) { $("nameInput").focus(); return; }
+  localStorage.setItem("pixshareName", n);
+  ask();
+};
+$("nameInput").onkeydown = e => { if (e.key === "Enter") $("askBtn").click(); };
+$("cancelBtn").onclick = () => { if (abort) abort.abort(); ended = true; if (pc) pc.close(); message("Request cancelled", `You can ask ${OWNER} again any time.`); };
+$("againBtn").onclick = () => start();
+$("stopBtn").onclick = () => {
+  if (reviewing) closeReview();
+  if (vid) navigator.sendBeacon(`/bye?vid=${vid}`);  // owner's "Watching you" list clears at once
+  ended = true; vid = null; if (pc) pc.close();
+  if (document.fullscreenElement) document.exitFullscreen();
+  message("You stopped viewing", `You can ask ${OWNER} again any time.`);
+};
+
+// sound: browsers only autoplay muted video
+$("soundBtn").onclick = () => {
+  const v = $("v"); v.muted = !v.muted; v.play();
+  $("soundBtn").querySelector("span").textContent = v.muted ? "Sound on" : "Mute";
+  $("soundBtn").classList.toggle("accent", v.muted);
+};
+const toggleFull = () => document.fullscreenElement ? document.exitFullscreen() : document.documentElement.requestFullscreen().catch(() => {});
+$("fullBtn").onclick = toggleFull;
+document.addEventListener("keydown", e => {
+  if (e.target.closest("input, textarea, select")) return;  // typing a name or comment must not trigger shortcuts
+  if (reviewing) return reviewKey(e);
+  if ((e.key === "f" || e.key === "F") && !$("askName").classList.contains("on")) toggleFull();
+  if ((e.key === "r" || e.key === "R") && $("bar").classList.contains("on")) openReview();
+});
+
+// quality / fps: changed live, remembered for next time
+const qSel = $("qualitySel"), fSel = $("fpsSel");
+qSel.value = localStorage.getItem("pixshareHeight") || "1080";
+fSel.value = localStorage.getItem("pixshareFps") || "30";
+async function applySettings() {
+  if (!vid) return;
+  localStorage.setItem("pixshareHeight", qSel.value); localStorage.setItem("pixshareFps", fSel.value);
+  await fetch(`/settings?vid=${vid}&height=${qSel.value}&fps=${fSel.value}`, {method: "POST"}).catch(() => {});
+}
+qSel.onchange = fSel.onchange = applySettings;
+// keep the bar visible while a menu is open
+[qSel, fSel].forEach(s => s.addEventListener("focus", () => { clearTimeout(hideT); $("bar").classList.remove("hide"); }));
+
+// controls fade out when the mouse rests
+let hideT;
+function poke() { if (reviewing) return; $("bar").classList.remove("hide"); clearTimeout(hideT); hideT = setTimeout(() => $("bar").classList.add("hide"), 2500); }
+["mousemove", "touchstart"].forEach(ev => document.addEventListener(ev, poke));
+
+// resolution / fps readout
+setInterval(async () => {
+  if (!pc || pc.connectionState !== "connected") return;
+  (await pc.getStats()).forEach(s => {
+    if (s.type === "inbound-rtp" && s.kind === "video" && s.frameWidth)
+      $("quality").textContent = `${s.frameWidth}×${s.frameHeight} · ${Math.round(s.framesPerSecond || 0)} fps`;
+  });
+}, 1000);
+
+// ---------- Annotate: draw on the live picture; the owner sees every mark on their screen at once ----------
+const ink = $("ink"), ictx = ink.getContext("2d");
+const SWATCHES = ["#f04452", "#facc15", "#22c55e", "#22d3ee", "#7c5cff", "#ffffff"];
+let marks = [], undoStack = [], redoStack = [], tool = "pen", shape = "arrow", color = SWATCHES[0];
+let drawing = null, selected = null, reviewing = false, textBox = null;
+const SHAPE_ICONS = {};
+document.querySelectorAll("#shapeMenu [data-shape]").forEach(b => SHAPE_ICONS[b.dataset.shape] = b.querySelector("svg").outerHTML);
+$("swatches").style.cssText = "display:flex;align-items:center";
+$("swatches").innerHTML = SWATCHES.map(c => `<button class="swatch" data-color="${c}" style="background:${c}" title="Colour" aria-label="Colour ${c}"></button>`).join("");
+
+function toast(msg) { const t = $("vtoast"); t.textContent = msg; t.classList.add("on"); clearTimeout(t._h); t._h = setTimeout(() => t.classList.remove("on"), 2400); }
+const lineW = () => Math.max(3, Math.round(ink.width / 360));   // marks scale with the screen, so 4K and 1080p look alike
+const fontPx = () => Math.max(16, Math.round(ink.width / 60));
+function note(text, warn) {
+  const n = $("reviewNote"); n.classList.toggle("warn", !!warn);
+  n.innerHTML = "<i></i>"; n.append(text);
+}
+
+function openReview() {
+  const v = $("v"), [w, h] = screenSize || [v.videoWidth, v.videoHeight];
+  if (!vid || !w || reviewing) return;
+  ink.width = w; ink.height = h;
+  marks = []; undoStack = []; redoStack = []; selected = null;
+  reviewing = true;
+  clearTimeout(hideT); $("bar").classList.add("hide");
+  $("review").classList.add("on");
+  note(`${OWNER} sees your marks live`);
+  fitInk(); setColor(color); setShape(shape); setTool("pen");
+}
+function closeReview() {
+  reviewing = false; drawing = null;
+  closeText(false);
+  marks = []; sync();  // Done takes your marks off their screen
+  $("review").classList.remove("on"); $("shapeMenu").hidden = true;
+  poke();
+}
+// the canvas sits exactly on the video picture (inside its black bars)
+function fitInk() {
+  const v = $("v"), vw = v.videoWidth || ink.width, vh = v.videoHeight || ink.height;
+  const sc = Math.min(innerWidth / vw, innerHeight / vh), w = vw * sc, h = vh * sc;
+  Object.assign(ink.style, {left: (innerWidth - w) / 2 + "px", top: (innerHeight - h) / 2 + "px", width: w + "px", height: h + "px"});
+}
+addEventListener("resize", () => reviewing && (closeText(true), fitInk()));
+$("v").addEventListener("resize", () => reviewing && fitInk());
+
+// Send the marks as a see-through picture. One upload at a time, always the latest marks.
+let sending = false, dirty = false;
+function layerPng() {
+  const out = document.createElement("canvas"); out.width = ink.width; out.height = ink.height;
+  const c = out.getContext("2d"); marks.forEach(m => drawMark(c, m));
+  if (drawing && drawing.mark) drawMark(c, drawing.mark);  // a stroke shows while it is being drawn
+  // WebP is ~15x quicker to make than PNG; browsers without WebP (iPhone) hand back a PNG instead
+  return new Promise(r => out.toBlob(r, "image/webp", 1));
+}
+function sync() { dirty = true; if (!sending) pump(); }
+async function pump() {
+  sending = true;
+  while (dirty && vid) {
+    dirty = false;
+    const form = new FormData();
+    form.append("image", await layerPng(), "marks");
+    form.append("comments", JSON.stringify(marks.filter(m => m.type === "comment").map(m => ({n: m.n, text: m.text}))));
+    const res = await fetch(`/annotate?vid=${vid}`, {method: "POST", body: form}).catch(() => null);
+    const data = res && res.ok ? await res.json().catch(() => ({})) : null;
+    if (!reviewing) continue;
+    if (!data) note(`Couldn't reach ${OWNER}. Trying again with your next mark.`, true);
+    else if (data.hidden) note(`${OWNER} has hidden your marks`, true);
+    else note(`${OWNER} sees your marks live`);
+    ink.style.opacity = data && data.onVideo ? 0 : 1;  // old Windows: the marks come back inside the video instead
+  }
+  sending = false;
+}
+
+// picture coordinates from a mouse/touch event (canvas is shown scaled)
+function pos(e) { const r = ink.getBoundingClientRect(); return [(e.clientX - r.left) * ink.width / r.width, (e.clientY - r.top) * ink.height / r.height]; }
+
+// a comment is a numbered pin with a card beside it (the owner can't click it, so the card always shows)
+function commentLayout(c, m) {
+  const r = m.size * 0.75, pad = m.size * 0.5, lh = m.size * 1.1, max = m.size * 16;
+  c.font = `500 ${m.size * 0.8}px "Segoe UI", sans-serif`;
+  const lines = [];
+  for (const word of m.text.split(/\s+/)) {
+    const last = lines[lines.length - 1];
+    if (last !== undefined && c.measureText(last + " " + word).width <= max) lines[lines.length - 1] = last + " " + word;
+    else lines.push(word);
+  }
+  const cw = Math.min(max, Math.max(...lines.map(l => c.measureText(l).width))) + pad * 2, ch = lines.length * lh + pad * 2;
+  let cx = m.x + r * 1.5;
+  if (cx + cw > c.canvas.width) cx = m.x - r * 1.5 - cw;  // flip left near the right edge
+  return {r, pad, lh, lines, cx, cy: Math.max(0, m.y - r), cw, ch};
+}
+
+function drawMark(c, m) {
+  c.save();
+  c.strokeStyle = c.fillStyle = m.color; c.lineWidth = m.w; c.lineCap = c.lineJoin = "round";
+  if (m.type === "pen") {
+    c.beginPath(); m.pts.forEach(([x, y], i) => i ? c.lineTo(x, y) : c.moveTo(x, y));
+    if (m.pts.length === 1) c.lineTo(m.pts[0][0] + 0.1, m.pts[0][1]);
+    c.stroke();
+  } else if (m.type === "line" || m.type === "arrow") {
+    c.beginPath(); c.moveTo(m.x1, m.y1); c.lineTo(m.x2, m.y2); c.stroke();
+    if (m.type === "arrow") {
+      const a = Math.atan2(m.y2 - m.y1, m.x2 - m.x1), L = m.w * 4.5;
+      c.beginPath(); c.moveTo(m.x2, m.y2);
+      c.lineTo(m.x2 - L * Math.cos(a - 0.45), m.y2 - L * Math.sin(a - 0.45));
+      c.lineTo(m.x2 - L * Math.cos(a + 0.45), m.y2 - L * Math.sin(a + 0.45));
+      c.closePath(); c.fill();
+    }
+  } else if (m.type === "rect") {
+    c.strokeRect(Math.min(m.x1, m.x2), Math.min(m.y1, m.y2), Math.abs(m.x2 - m.x1), Math.abs(m.y2 - m.y1));
+  } else if (m.type === "ellipse") {
+    c.beginPath(); c.ellipse((m.x1 + m.x2) / 2, (m.y1 + m.y2) / 2, Math.abs(m.x2 - m.x1) / 2, Math.abs(m.y2 - m.y1) / 2, 0, 0, 2 * Math.PI); c.stroke();
+  } else if (m.type === "step") {
+    c.beginPath(); c.arc(m.x, m.y, m.r, 0, 2 * Math.PI); c.fill();
+    c.lineWidth = m.r * 0.16; c.strokeStyle = "#fff"; c.stroke();
+    c.fillStyle = m.color === "#ffffff" ? "#1c1b2e" : "#fff";
+    c.font = `700 ${m.r * 1.1}px "Segoe UI", sans-serif`; c.textAlign = "center"; c.textBaseline = "middle";
+    c.fillText(m.n, m.x, m.y + m.r * 0.05);
+  } else if (m.type === "comment") {
+    const L = commentLayout(c, m);
+    c.shadowColor = "rgba(0,0,0,.35)"; c.shadowBlur = m.size * 0.5;
+    c.fillStyle = "#fff"; c.beginPath(); c.roundRect(L.cx, L.cy, L.cw, L.ch, m.size * 0.35); c.fill();
+    c.beginPath(); c.arc(m.x, m.y, L.r, 0, 2 * Math.PI); c.fillStyle = m.color; c.fill();
+    c.shadowBlur = 0;
+    c.lineWidth = L.r * 0.16; c.strokeStyle = m.color === "#ffffff" ? "#1c1b2e" : "#fff"; c.stroke();
+    c.fillStyle = m.color === "#ffffff" ? "#1c1b2e" : "#fff"; c.textAlign = "center"; c.textBaseline = "middle";
+    c.font = `700 ${L.r * 1.1}px "Segoe UI", sans-serif`; c.fillText(m.n, m.x, m.y + L.r * 0.05);
+    c.fillStyle = m.color === "#ffffff" ? "#7c5cff" : m.color; c.fillRect(L.cx, L.cy + m.size * 0.35, m.size * 0.18, L.ch - m.size * 0.7);  // colour stripe
+    c.fillStyle = "#1c1b2e"; c.textAlign = "left"; c.textBaseline = "top"; c.font = `500 ${m.size * 0.8}px "Segoe UI", sans-serif`;
+    L.lines.forEach((line, i) => c.fillText(line, L.cx + L.pad, L.cy + L.pad + i * L.lh + m.size * 0.08));
+  } else if (m.type === "text") {
+    c.font = `700 ${m.size}px "Segoe UI", sans-serif`; c.textBaseline = "top";
+    c.lineWidth = m.size / 6; c.strokeStyle = "rgba(0,0,0,.7)";  // dark outline: readable on any artwork
+    c.strokeText(m.text, m.x, m.y); c.fillText(m.text, m.x, m.y);
+  }
+  c.restore();
+}
+function bbox(m) {
+  let xs, ys;
+  if (m.type === "pen") { xs = m.pts.map(p => p[0]); ys = m.pts.map(p => p[1]); }
+  else if (m.type === "step") { xs = [m.x - m.r, m.x + m.r]; ys = [m.y - m.r, m.y + m.r]; }
+  else if (m.type === "comment") { const L = commentLayout(ictx, m); xs = [m.x - L.r, L.cx, L.cx + L.cw]; ys = [m.y - L.r, m.y + L.r, L.cy + L.ch]; }
+  else if (m.type === "text") { ictx.font = `700 ${m.size}px "Segoe UI", sans-serif`; xs = [m.x, m.x + ictx.measureText(m.text).width]; ys = [m.y, m.y + m.size * 1.2]; }
+  else { xs = [m.x1, m.x2]; ys = [m.y1, m.y2]; }
+  const p = (m.w || 0) + 4;
+  return [Math.min(...xs) - p, Math.min(...ys) - p, Math.max(...xs) + p, Math.max(...ys) + p];
+}
+function hit(x, y) {
+  const slack = lineW() * 2;
+  for (let i = marks.length - 1; i >= 0; i--) {
+    const [a, b, c, d] = bbox(marks[i]);
+    if (x >= a - slack && x <= c + slack && y >= b - slack && y <= d + slack) return marks[i];
+  }
+  return null;
+}
+function moveMark(m, dx, dy) {
+  if (m.pts) m.pts = m.pts.map(([x, y]) => [x + dx, y + dy]);
+  if ("x1" in m) { m.x1 += dx; m.x2 += dx; m.y1 += dy; m.y2 += dy; }
+  if ("x" in m) { m.x += dx; m.y += dy; }
+}
+function redraw(send = true) {
+  ictx.clearRect(0, 0, ink.width, ink.height);
+  marks.forEach(m => drawMark(ictx, m));
+  if (drawing && drawing.mark) drawMark(ictx, drawing.mark);
+  if (selected) {
+    const [a, b, c, d] = bbox(selected);
+    ictx.save(); ictx.setLineDash([lineW() * 2.5, lineW() * 2]); ictx.lineWidth = Math.max(2, lineW() / 2); ictx.strokeStyle = "#22d3ee";
+    ictx.strokeRect(a, b, c - a, d - b); ictx.restore();
+  }
+  $("undoBtn").disabled = !undoStack.length;
+  $("redoBtn").disabled = !redoStack.length;
+  $("clearBtn").disabled = !marks.length;
+  if (send) sync();
+}
+// undo/redo keep whole copies of the marks: simple, and a review never has many
+function remember() { undoStack.push(JSON.stringify(marks)); if (undoStack.length > 100) undoStack.shift(); redoStack = []; }
+function undo() { if (!undoStack.length) return; redoStack.push(JSON.stringify(marks)); marks = JSON.parse(undoStack.pop()); selected = null; redraw(); }
+function redo() { if (!redoStack.length) return; undoStack.push(JSON.stringify(marks)); marks = JSON.parse(redoStack.pop()); selected = null; redraw(); }
+const nextNum = type => 1 + Math.max(0, ...marks.filter(m => m.type === type).map(m => m.n));
+
+function setTool(t) {
+  tool = t; $("review").dataset.tool = t;
+  document.querySelectorAll("#tools [data-tool]").forEach(b => b.classList.toggle("on", b.dataset.tool === t));
+  if (t !== "select") selected = null;
+  redraw(false);
+}
+function setShape(s) {
+  shape = s; $("shapeTool").innerHTML = SHAPE_ICONS[s];
+  document.querySelectorAll("#shapeMenu [data-shape]").forEach(b => b.classList.toggle("on", b.dataset.shape === s));
+}
+function setColor(c) {
+  color = c;
+  document.querySelectorAll(".swatch").forEach(b => b.classList.toggle("on", b.dataset.color === c));
+  if (selected && selected.color !== c) { remember(); selected.color = c; redraw(); }
+}
+
+ink.addEventListener("pointerdown", e => {
+  if (e.button > 0) return;
+  e.preventDefault();
+  $("shapeMenu").hidden = true;
+  if (textBox) { closeText(true); return; }
+  const [x, y] = pos(e);
+  if (tool === "text" || tool === "comment") { openText(e.clientX, e.clientY, x, y, tool); return; }
+  if (tool === "shape" && shape === "step") {
+    remember(); marks.push({type: "step", x, y, r: fontPx() * 0.8, n: nextNum("step"), color}); redraw(); return;
+  }
+  ink.setPointerCapture(e.pointerId);
+  if (tool === "select") {
+    selected = hit(x, y);
+    drawing = selected && {move: true, x, y, moved: false};
+    redraw(false); return;
+  } else if (tool === "pen") {
+    drawing = {mark: {type: "pen", pts: [[x, y]], color, w: lineW()}};
+  } else {
+    drawing = {mark: {type: shape, x1: x, y1: y, x2: x, y2: y, color, w: lineW()}};
+  }
+  redraw();
+});
+ink.addEventListener("pointermove", e => {
+  if (!drawing) return;
+  const [x, y] = pos(e);
+  if (drawing.move) {
+    if (!drawing.moved) { remember(); drawing.moved = true; }
+    moveMark(selected, x - drawing.x, y - drawing.y); drawing.x = x; drawing.y = y;
+  } else if (drawing.mark.pts) drawing.mark.pts.push([x, y]);
+  else { drawing.mark.x2 = x; drawing.mark.y2 = y; }
+  redraw();
+});
+const endDraw = () => {
+  if (!drawing) return;
+  const m = drawing.mark;
+  if (m && (m.pts || Math.hypot(m.x2 - m.x1, m.y2 - m.y1) > 4)) { remember(); marks.push(m); }  // a plain click draws no shape
+  drawing = null; redraw();
+};
+ink.addEventListener("pointerup", endDraw);
+ink.addEventListener("pointercancel", endDraw);
+
+// Text and comments: a small box where you clicked; Enter keeps it, Esc drops it
+function openText(cx, cy, x, y, kind) {
+  const scale = ink.getBoundingClientRect().width / ink.width;
+  textBox = document.createElement("input");
+  textBox.className = "text-in" + (kind === "comment" ? " comment" : ""); textBox.maxLength = kind === "comment" ? 500 : 300;
+  textBox.placeholder = kind === "comment" ? `Comment for ${OWNER}…` : "Type here…";
+  textBox.style.cssText = `left:${Math.min(cx, innerWidth - 280)}px;top:${cy - 6}px;font-size:${Math.max(13, fontPx() * scale)}px` + (kind === "comment" ? "" : `;color:${color}`);
+  textBox._at = [x, y]; textBox._kind = kind;
+  textBox.onkeydown = e => { if (e.key === "Enter") closeText(true); if (e.key === "Escape") closeText(false); e.stopPropagation(); };
+  textBox.onblur = () => closeText(true);
+  $("review").append(textBox); textBox.focus();
+}
+function closeText(keep) {
+  const box = textBox; if (!box) return;
+  textBox = null;
+  const text = box.value.trim();
+  if (keep && text) {
+    remember();
+    const m = {type: box._kind, x: box._at[0], y: box._at[1], text, size: fontPx(), color};
+    if (box._kind === "comment") m.n = nextNum("comment");
+    marks.push(m);
+  }
+  box.remove(); redraw();
+}
+
+function reviewKey(e) {
+  const k = e.key.toLowerCase(), ctrl = e.ctrlKey || e.metaKey;
+  // Esc never clears the marks (people press it by habit); only Done does
+  if (e.key === "Escape") { if (!$("shapeMenu").hidden) $("shapeMenu").hidden = true; else if (selected) { selected = null; redraw(false); } return; }
+  if (ctrl && (k === "y" || (k === "z" && e.shiftKey))) { e.preventDefault(); redo(); return; }
+  if (ctrl && k === "z") { e.preventDefault(); undo(); return; }
+  if ((e.key === "Delete" || e.key === "Backspace") && selected) { remember(); marks = marks.filter(m => m !== selected); selected = null; redraw(); return; }
+  const keys = {v: "select", p: "pen", s: "shape", t: "text", c: "comment"};
+  if (keys[e.key.toLowerCase()] && !e.ctrlKey) setTool(keys[e.key.toLowerCase()]);
+}
+
+$("reviewBtn").onclick = openReview;
+$("closeReview").onclick = closeReview;
+$("undoBtn").onclick = undo;
+$("redoBtn").onclick = redo;
+// Send picture: their PixShare makes it from their own full-resolution screen plus your marks
+$("sendPic").onclick = async () => {
+  closeText(true); selected = null; redraw();
+  const btn = $("sendPic"); btn.disabled = true;
+  while (sending) await new Promise(r => setTimeout(r, 30));  // their screen must have your latest marks first
+  const res = vid ? await fetch(`/snapshot?vid=${vid}`, {method: "POST"}).catch(() => null) : null;
+  btn.disabled = false;
+  toast(res && res.ok ? `Picture sent to ${OWNER}` : `Couldn't send the picture. Try again.`);
+};
+$("clearBtn").onclick = () => { if (!marks.length) return; remember(); marks = []; selected = null; redraw(); };
+document.querySelectorAll("#tools [data-tool]").forEach(b => b.onclick = () => {
+  if (b.dataset.tool === "shape") {
+    const menu = $("shapeMenu"), r = b.getBoundingClientRect();
+    menu.style.left = Math.max(8, Math.min(r.left, innerWidth - 190)) + "px";
+    menu.style.bottom = aboveTools();
+    menu.hidden = tool === "shape" ? !menu.hidden : false;
+  } else $("shapeMenu").hidden = true;
+  setTool(b.dataset.tool);
+});
+document.querySelectorAll("#shapeMenu [data-shape]").forEach(b => b.onclick = () => { setShape(b.dataset.shape); setTool("shape"); $("shapeMenu").hidden = true; });
+$("swatches").onclick = e => { const b = e.target.closest(".swatch"); if (b) setColor(b.dataset.color); };
+
+// the shape menu sits just above the toolbar, which wraps to several rows on a phone
+const aboveTools = () => innerHeight - $("tools").getBoundingClientRect().top + 8 + "px";
+
+// tell the owner right away when this window closes, so their "watching" list is accurate
+addEventListener("pagehide", () => { if (vid) navigator.sendBeacon(`/bye?vid=${vid}`); });
+start();
+</script>
+</body>
+</html>

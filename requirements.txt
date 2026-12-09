@@ -1,0 +1,11 @@
+aiohttp==3.14.3
+aioice==0.15.1
+aiortc==1.17.2
+av==19.0.0
+dxcam==0.3.0
+numpy==2.5.3
+pillow==13.0.0
+pywebview==6.2.1
+pythonnet==3.2.1
+SoundCard==0.4.6
+pyinstaller==6.22.3

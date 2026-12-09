@@ -1,0 +1,553 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>PixShare</title>
+<style>
+:root {
+  --bg: #f3f2fa; --panel: #ffffff; --soft: #f6f5fd; --line: #ebe9f5;
+  --text: #1c1b2e; --muted: #8a89a3; --violet: #7c5cff; --cyan: #22d3ee;
+  --brand: linear-gradient(135deg, #7c5cff, #22d3ee);
+  --ok: #16a34a; --ok-bg: #e9f9ef; --bad: #f04452; --bad-bg: #fff0f1;
+  --tint: #efebff; --body: #4b4a63; --bad-line: #ffd3d7; --toast: #1c1b2e;
+  --r: 20px; --shadow: 0 1px 2px rgba(28,27,46,.04), 0 8px 24px rgba(28,27,46,.05);
+}
+* { box-sizing: border-box; margin: 0; }
+html, body { height: 100%; }
+body { font: 14px/1.45 "Segoe UI", Arial, sans-serif; color: var(--text); background: var(--bg); overflow: hidden; user-select: none; }
+svg { width: 18px; height: 18px; flex: none; }
+button { font: inherit; color: inherit; border: 0; background: none; cursor: pointer; }
+button:focus-visible, input:focus-visible { outline: 2px solid var(--violet); outline-offset: 2px; }
+
+.app { display: grid; grid-template-columns: 220px 1fr 300px; height: 100vh; }
+
+/* Dark theme: same layout, darker surfaces */
+:root[data-theme="dark"] {
+  --bg: #0f0e17; --panel: #1a1927; --soft: #232232; --line: #2d2b40;
+  --text: #eceaf6; --muted: #8f8ca8; --tint: #2a2550; --body: #c4c1d6;
+  --ok: #22c55e; --ok-bg: #12301f; --bad-bg: #3a1a20; --bad-line: #5a2630; --toast: #2d2b40;
+  --shadow: 0 1px 2px rgba(0,0,0,.3), 0 8px 24px rgba(0,0,0,.25);
+  color-scheme: dark;
+}
+:root[data-theme="dark"] .nav a.on, :root[data-theme="dark"] .count, :root[data-theme="dark"] .btn-view, :root[data-theme="dark"] .tip i { color: #a993ff; }
+:root[data-theme="dark"] .chip, :root[data-theme="dark"] .phone { background: rgba(15,14,23,.75); }
+:root[data-theme="dark"] .phone { color: #e4e2f0; }
+:root[data-theme="dark"] .phone:hover { background: var(--panel); }
+:root[data-theme="dark"] .overlay { background: rgba(0,0,0,.55); }
+body, .side, .search, .me, .card, .pc, .empty, .modal { transition: background-color .2s, border-color .2s; }
+.theme-btn { width: 44px; height: 44px; background: var(--panel); border: 1px solid var(--line); }
+.theme-btn svg { width: 18px; height: 18px; }
+
+/* Sidebar */
+.side { background: var(--panel); display: flex; flex-direction: column; padding: 22px 16px; border-right: 1px solid var(--line); }
+.logo { display: flex; align-items: center; gap: 10px; font-size: 20px; font-weight: 600; padding: 0 8px 26px; }
+.logo-mark { width: 36px; height: 36px; border-radius: 11px; background: var(--brand); display: grid; place-items: center; color: #fff; box-shadow: 0 6px 16px rgba(124,92,255,.35); }
+.nav-label { font-size: 11px; letter-spacing: .08em; text-transform: uppercase; color: var(--muted); padding: 0 10px 8px; }
+.nav a { display: flex; align-items: center; gap: 12px; padding: 10px 12px; border-radius: 12px; color: var(--body); text-decoration: none; font-weight: 500; margin-bottom: 2px; }
+.nav a:hover { background: var(--soft); color: var(--text); }
+.nav a.on { background: var(--tint); color: var(--violet); }
+.nav .badge { margin-left: auto; font-size: 11px; font-weight: 600; min-width: 22px; text-align: center; padding: 1px 7px; border-radius: 99px; background: var(--soft); color: var(--muted); }
+.nav .badge.live { background: var(--bad); color: #fff; }
+.side-foot { margin-top: auto; padding: 14px; border-radius: 16px; background: var(--soft); font-size: 12px; color: var(--muted); }
+.side-foot b { display: block; color: var(--text); font-size: 13px; margin-bottom: 2px; }
+
+/* Main */
+.main { overflow-y: auto; padding: 20px 24px 28px; }
+.top { display: flex; align-items: center; gap: 12px; margin-bottom: 18px; }
+.search { flex: 1; display: flex; align-items: center; gap: 10px; background: var(--panel); border: 1px solid var(--line); border-radius: 99px; padding: 0 16px; height: 44px; color: var(--muted); }
+.search input { flex: 1; border: 0; outline: 0; background: none; font: inherit; color: var(--text); }
+.me { display: flex; align-items: center; gap: 10px; background: var(--panel); border: 1px solid var(--line); border-radius: 99px; padding: 4px 6px 4px 4px; height: 44px; }
+.me .avatar { width: 34px; height: 34px; font-size: 12px; border-radius: 50%; }
+.me-name { font-weight: 600; max-width: 180px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.me input { font: inherit; font-weight: 600; width: 170px; border: 1px solid var(--violet); border-radius: 8px; padding: 3px 8px; outline: 0; background: var(--panel); color: var(--text); }
+.icon-btn { width: 34px; height: 34px; border-radius: 50%; display: grid; place-items: center; color: var(--muted); }
+.icon-btn:hover { background: var(--soft); color: var(--violet); }
+.icon-btn svg { width: 16px; height: 16px; }
+
+.livebar { display: none; align-items: center; gap: 12px; background: var(--bad); color: #fff; padding: 12px 18px; border-radius: 16px; margin-bottom: 16px; font-weight: 600; box-shadow: 0 8px 22px rgba(240,68,82,.3); }
+.livebar.on { display: flex; }
+.livebar .pulse { width: 10px; height: 10px; border-radius: 50%; background: #fff; animation: pulse 1.4s infinite; }
+.livebar button { margin-left: auto; background: rgba(255,255,255,.2); padding: 6px 14px; border-radius: 99px; font-weight: 600; }
+.livebar button:hover { background: rgba(255,255,255,.32); }
+@keyframes pulse { 0% { box-shadow: 0 0 0 0 rgba(255,255,255,.8); } 100% { box-shadow: 0 0 0 10px rgba(255,255,255,0); } }
+.updatebar { display: none; align-items: center; gap: 12px; background: var(--tint); color: var(--text); padding: 12px 18px; border-radius: 16px; margin-bottom: 16px; font-weight: 600; }
+.updatebar.on { display: flex; }
+.updatebar .sub { font-weight: 400; color: var(--muted); font-size: 13px; }
+.updatebar button { margin-left: auto; background: var(--brand); color: #fff; padding: 7px 16px; border-radius: 99px; font-weight: 600; }
+.updatebar button:disabled { opacity: .6; cursor: default; }
+.error { display: none; background: var(--bad-bg); color: var(--bad); border: 1px solid var(--bad-line); padding: 12px 16px; border-radius: 14px; margin-bottom: 16px; font-weight: 500; }
+.error.on { display: block; }
+
+.hero { position: relative; overflow: hidden; border-radius: 24px; padding: 26px 28px; color: #fff; background: var(--brand); margin-bottom: 26px; }
+.hero::before, .hero::after { content: ""; position: absolute; border-radius: 50%; background: rgba(255,255,255,.12); }
+.hero::before { width: 240px; height: 240px; right: -60px; top: -90px; }
+.hero::after { width: 140px; height: 140px; right: 150px; bottom: -80px; }
+.hero small { font-size: 11px; letter-spacing: .12em; font-weight: 600; opacity: .85; }
+.hero h1 { font-size: 26px; line-height: 1.2; margin: 6px 0 16px; font-weight: 600; max-width: 440px; position: relative; }
+.hero-row { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; position: relative; }
+.link-pill { background: rgba(255,255,255,.18); border: 1px solid rgba(255,255,255,.3); padding: 9px 14px; border-radius: 99px; font-size: 13px; user-select: text; }
+.btn-dark { display: inline-flex; align-items: center; gap: 8px; background: #1c1b2e; color: #fff; padding: 9px 9px 9px 16px; border-radius: 99px; font-weight: 600; }
+.btn-dark span { width: 26px; height: 26px; border-radius: 50%; background: #fff; color: #1c1b2e; display: grid; place-items: center; }
+.btn-dark span svg { width: 14px; height: 14px; }
+.btn-dark:hover { background: #2c2a45; }
+
+.sec-head { display: flex; align-items: center; gap: 10px; margin-bottom: 14px; }
+.sec-head h2 { font-size: 18px; font-weight: 600; }
+.count { font-size: 12px; font-weight: 600; padding: 2px 9px; border-radius: 99px; background: var(--tint); color: var(--violet); }
+
+.grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(210px, 1fr)); gap: 16px; }
+.pc { background: var(--panel); border-radius: var(--r); padding: 10px; box-shadow: var(--shadow); transition: transform .15s, box-shadow .15s; }
+.pc:hover { transform: translateY(-2px); box-shadow: 0 14px 30px rgba(28,27,46,.09); }
+.thumb { position: relative; height: 108px; border-radius: 14px; display: grid; place-items: center; color: rgba(255,255,255,.95); }
+.thumb svg { width: 46px; height: 46px; }
+.chip { position: absolute; top: 9px; left: 9px; display: inline-flex; align-items: center; gap: 6px; background: rgba(255,255,255,.92); color: var(--ok); font-size: 11px; font-weight: 600; padding: 3px 9px; border-radius: 99px; }
+.dot { width: 7px; height: 7px; border-radius: 50%; background: var(--ok); }
+.phone { position: absolute; top: 8px; right: 8px; width: 30px; height: 30px; border-radius: 50%; display: grid; place-items: center; background: rgba(255,255,255,.92); color: var(--body); }
+.phone:hover { color: var(--violet); background: #fff; }
+.phone svg { width: 15px; height: 15px; }
+.pc-info { display: flex; align-items: center; gap: 10px; padding: 12px 4px 12px; }
+.pc-name { font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.pc-ip { font-size: 12px; color: var(--muted); }
+.btn-view { width: 100%; display: flex; align-items: center; justify-content: center; gap: 8px; padding: 10px; border-radius: 12px; background: var(--tint); color: var(--violet); font-weight: 600; transition: background .15s, color .15s; }
+.btn-view:hover { background: var(--brand); color: #fff; }
+
+.avatar { width: 38px; height: 38px; border-radius: 12px; display: grid; place-items: center; color: #fff; font-weight: 600; font-size: 13px; flex: none; }
+.empty { background: var(--panel); border-radius: var(--r); padding: 40px 24px; text-align: center; color: var(--muted); box-shadow: var(--shadow); }
+.empty h3 { color: var(--text); font-size: 16px; margin: 12px 0 4px; }
+.radar { width: 64px; height: 64px; margin: 0 auto; border-radius: 50%; background: var(--tint); position: relative; }
+.radar::after { content: ""; position: absolute; inset: 0; border-radius: 50%; border: 2px solid var(--violet); animation: ring 1.8s infinite; }
+.radar::before { content: ""; position: absolute; inset: 24px; border-radius: 50%; background: var(--brand); }
+@keyframes ring { from { transform: scale(.5); opacity: 1; } to { transform: scale(1.3); opacity: 0; } }
+
+/* Right column */
+.right { overflow-y: auto; padding: 20px 20px 28px 0; display: flex; flex-direction: column; gap: 16px; }
+.card { background: var(--panel); border-radius: var(--r); padding: 18px; box-shadow: var(--shadow); }
+.card h2 { font-size: 16px; font-weight: 600; margin-bottom: 14px; display: flex; align-items: center; gap: 8px; }
+.status { text-align: center; padding: 6px 0 16px; }
+.ring { width: 92px; height: 92px; margin: 0 auto 12px; border-radius: 50%; padding: 5px; background: conic-gradient(var(--ok) 0 100%); }
+.ring > div { width: 100%; height: 100%; border-radius: 50%; background: var(--panel); display: grid; place-items: center; color: var(--ok); }
+.ring svg { width: 36px; height: 36px; }
+.ring.live { background: conic-gradient(var(--bad) 0 100%); }
+.ring.live > div { color: var(--bad); }
+.status b { display: block; font-size: 15px; }
+.status span { font-size: 12px; color: var(--muted); }
+.viewers { background: var(--soft); border-radius: 16px; padding: 6px; display: flex; flex-direction: column; gap: 4px; }
+.viewers:empty { display: none; }
+.viewer { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; background: var(--panel); border-radius: 12px; padding: 8px; }
+.viewer .avatar { width: 34px; height: 34px; border-radius: 50%; font-size: 12px; }
+.viewer-info { flex: 1; min-width: 0; }
+.viewer-name { font-weight: 600; font-size: 13px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.viewer-meta { font-size: 11px; color: var(--muted); }
+.btn-stop { padding: 6px 12px; border-radius: 99px; border: 1px solid var(--bad-line); color: var(--bad); font-size: 12px; font-weight: 600; }
+.btn-stop:hover { background: var(--bad); color: #fff; border-color: var(--bad); }
+.tips { display: flex; flex-direction: column; gap: 12px; }
+.tip { display: flex; gap: 12px; align-items: flex-start; font-size: 13px; color: var(--body); }
+.tip i { font-style: normal; width: 26px; height: 26px; border-radius: 9px; background: var(--tint); color: var(--violet); display: grid; place-items: center; font-weight: 600; font-size: 12px; flex: none; }
+
+/* Reviews: finished pictures (your screen + a viewer's marks) */
+.rv-list { display: flex; flex-direction: column; gap: 6px; }
+.rv-item { display: flex; align-items: center; gap: 10px; padding: 8px; border-radius: 12px; background: var(--soft); text-align: left; width: 100%; }
+.rv-item:hover { background: var(--tint); }
+.rv-item .avatar { width: 34px; height: 34px; border-radius: 50%; font-size: 12px; }
+.rv-item .viewer-meta { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.rv-item .new { width: 8px; height: 8px; border-radius: 50%; background: var(--violet); flex: none; }
+.rv-empty { font-size: 13px; color: var(--muted); }
+
+/* Allow / Deny */
+.overlay { position: fixed; inset: 0; background: rgba(28,27,46,.45); backdrop-filter: blur(6px); display: none; place-items: center; z-index: 10; }
+.overlay.on { display: grid; }
+.modal { width: 400px; max-width: calc(100vw - 40px); background: var(--panel); border-radius: 24px; padding: 28px; text-align: center; box-shadow: 0 30px 80px rgba(28,27,46,.3); animation: pop .2s ease-out; }
+@keyframes pop { from { transform: scale(.94); opacity: 0; } }
+.modal .avatar { width: 68px; height: 68px; border-radius: 50%; font-size: 22px; margin: 0 auto 14px; box-shadow: 0 0 0 6px var(--tint); }
+.modal h3 { font-size: 19px; font-weight: 600; margin-bottom: 6px; }
+.modal .meta { font-size: 13px; color: var(--muted); margin-bottom: 18px; }
+.timer { height: 6px; border-radius: 99px; background: var(--soft); overflow: hidden; }
+.timer i { display: block; height: 100%; background: var(--brand); transition: width .7s linear; }
+.timer-label { font-size: 12px; color: var(--muted); margin: 8px 0 20px; }
+.modal-actions { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
+.modal-actions button { padding: 12px; border-radius: 14px; font-weight: 600; font-size: 15px; display: flex; align-items: center; justify-content: center; gap: 8px; }
+#deny { background: var(--soft); color: var(--body); }
+#deny:hover { background: var(--line); }
+#allow { background: var(--brand); color: #fff; box-shadow: 0 8px 20px rgba(124,92,255,.35); }
+#allow:hover { filter: brightness(1.06); }
+.more { font-size: 12px; color: var(--violet); font-weight: 600; margin-top: 14px; }
+.more:empty { display: none; }
+#rvOverlay { z-index: 9; }  /* Allow/Deny (z 10) always stays on top */
+.rv-modal { width: 920px; max-width: calc(100vw - 40px); max-height: calc(100vh - 40px); display: flex; flex-direction: column; text-align: left; padding: 20px; }
+.rv-head { display: flex; align-items: center; gap: 12px; margin-bottom: 14px; }
+.rv-head .avatar { width: 42px; height: 42px; margin: 0; font-size: 15px; box-shadow: none; }
+.rv-head h3 { margin: 0; font-size: 17px; }
+.rv-head .meta { margin: 0; }
+.rv-img { flex: 1; min-height: 0; border-radius: 14px; background: #0f0e17; display: grid; place-items: center; overflow: hidden; }
+.rv-img img { max-width: 100%; max-height: calc(100vh - 300px); object-fit: contain; display: block; }
+.rv-comments { margin-top: 12px; display: flex; flex-direction: column; gap: 6px; max-height: 120px; overflow: auto; }
+.rv-comments:empty { display: none; }
+.rv-actions { display: flex; gap: 10px; justify-content: flex-end; margin-top: 14px; }
+.rv-actions button { padding: 10px 18px; border-radius: 12px; font-weight: 600; }
+.rv-actions .ghost { background: var(--soft); color: var(--body); }
+.rv-actions .ghost:hover { background: var(--line); }
+.rv-actions .primary { background: var(--brand); color: #fff; }
+
+/* A viewer drawing on your screen: their comments, and a switch to hide their marks */
+.marks { flex-basis: 100%; margin: 2px 0 2px 44px; display: flex; flex-direction: column; gap: 6px; }
+.marks-row { display: flex; align-items: center; gap: 6px; font-size: 11px; color: var(--violet); font-weight: 600; }
+.marks-row.off { color: var(--muted); }
+.btn-hide { font-size: 11px; font-weight: 600; color: var(--body); background: var(--soft); border-radius: 99px; padding: 3px 9px; }
+.btn-hide:hover { background: var(--line); }
+.comment { display: flex; gap: 7px; font-size: 12px; color: var(--text); user-select: text; overflow-wrap: anywhere; }
+.comment i { font-style: normal; width: 18px; height: 18px; border-radius: 50%; background: var(--violet); color: #fff; font-size: 10px; font-weight: 700; display: grid; place-items: center; flex: none; }
+
+.toast { position: fixed; left: 50%; bottom: 24px; transform: translate(-50%, 20px); opacity: 0; background: var(--toast); color: #fff; padding: 11px 18px; border-radius: 99px; font-weight: 500; pointer-events: none; transition: .2s; z-index: 20; }
+.toast.on { opacity: 1; transform: translate(-50%, 0); }
+
+/* Smaller windows (min 780×520) */
+@media (max-width: 1020px) {
+  .app { grid-template-columns: 76px 1fr 270px; }
+  .logo span, .nav-label, .nav a span, .side-foot { display: none; }
+  .logo { padding: 0 4px 26px; justify-content: center; }
+  .nav a { justify-content: center; position: relative; }
+  .nav .badge { position: absolute; top: 2px; right: 2px; }
+  .nav .badge:not(.live) { display: none; }
+  .hero h1 { font-size: 22px; }
+}
+@media (max-width: 880px) {
+  .app { grid-template-columns: 76px 1fr; }
+  .right { display: none; }
+  .main .right-inline { display: flex; }
+}
+.right-inline { display: none; flex-direction: column; gap: 16px; margin-top: 26px; }
+</style>
+</head>
+<body>
+<div class="app">
+  <aside class="side">
+    <div class="logo">
+      <div class="logo-mark"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="12" rx="2"/><path d="M8 20h8M12 16v4"/></svg></div>
+      <span>PixShare</span>
+    </div>
+    <div class="nav-label">Menu</div>
+    <nav class="nav">
+      <a href="#online" class="on" title="Online now"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="3" width="7" height="7" rx="1.5"/><rect x="3" y="14" width="7" height="7" rx="1.5"/><rect x="14" y="14" width="7" height="7" rx="1.5"/></svg><span>Online now</span><b class="badge" id="navPeers">0</b></a>
+      <a href="#watching" title="Watching you"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M2 12s3.6-7 10-7 10 7 10 7-3.6 7-10 7S2 12 2 12Z"/><circle cx="12" cy="12" r="3"/></svg><span>Watching you</span><b class="badge" id="navViewers">0</b></a>
+      <a href="#link" title="Your screen link"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M10 13a5 5 0 0 0 7.5.5l3-3a5 5 0 0 0-7-7l-1.7 1.7"/><path d="M14 11a5 5 0 0 0-7.5-.5l-3 3a5 5 0 0 0 7 7l1.7-1.7"/></svg><span>Your link</span></a>
+      <a href="#help" title="How it works"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><path d="M9.1 9a3 3 0 0 1 5.8 1c0 2-3 3-3 3M12 17h.01"/></svg><span>How it works</span></a>
+    </nav>
+    <div class="side-foot"><b>Office network</b><span id="meCard">This PC: …</span><br><span id="verCard"></span></div>
+  </aside>
+
+  <main class="main">
+    <div class="top">
+      <label class="search"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg><input id="search" placeholder="Search PCs by name or IP…" autocomplete="off"></label>
+      <button class="icon-btn theme-btn" id="themeBtn" title="Dark / light mode" aria-label="Switch dark or light mode"></button>
+      <div class="me">
+        <div class="avatar" id="meAvatar"></div>
+        <span class="me-name" id="meName"></span>
+        <button class="icon-btn" id="editName" title="Change your name" aria-label="Change your name"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 20h9"/><path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4Z"/></svg></button>
+      </div>
+    </div>
+
+    <div class="livebar" id="liveBanner" role="alert"><span class="pulse"></span><span id="liveText"></span><button onclick="document.getElementById('watching').scrollIntoView({behavior:'smooth'})">See who</button></div>
+    <div class="updatebar" id="updateBar" role="status"><span id="updateText"></span><span class="sub" id="updateSub"></span><button id="updateBtn">Install</button></div>
+    <div class="error" id="error" role="alert"></div>
+
+    <section class="hero" id="link">
+      <small>YOUR SCREEN LINK</small>
+      <h1>Share your screen with anyone on the office network</h1>
+      <div class="hero-row">
+        <span class="link-pill" id="myLink"></span>
+        <button class="btn-dark" id="copyMine">Copy link <span><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><rect x="9" y="9" width="12" height="12" rx="2"/><path d="M5 15V5a2 2 0 0 1 2-2h10"/></svg></span></button>
+      </div>
+    </section>
+
+    <section id="online">
+      <div class="sec-head"><h2>Online now</h2><span class="count" id="peerCount">0</span></div>
+      <div id="peers"></div>
+    </section>
+
+    <div class="right-inline" id="rightInline"></div>
+  </main>
+
+  <aside class="right" id="rightCol">
+    <section class="card" id="watching">
+      <h2>Watching you</h2>
+      <div class="status">
+        <div class="ring" id="ring"><div id="ringIcon"></div></div>
+        <b id="statusTitle"></b>
+        <span id="statusText"></span>
+      </div>
+      <div class="viewers" id="viewers"></div>
+    </section>
+    <section class="card" id="reviews">
+      <h2>Reviews <span class="count" id="rvCount">0</span></h2>
+      <div class="rv-list" id="rvList"></div>
+    </section>
+    <section class="card" id="help">
+      <h2>How it works</h2>
+      <div class="tips">
+        <div class="tip"><i>1</i><div>Click <b>View screen</b> on a PC. They must press <b>Allow</b> first.</div></div>
+        <div class="tip"><i>2</i><div>You see their main monitor live and can hear their PC's sound.</div></div>
+        <div class="tip"><i>3</i><div>On a phone: tap the <svg style="width:14px;height:14px;vertical-align:-2px" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="6" y="2" width="12" height="20" rx="2.5"/><path d="M11 18h2"/></svg> button, then open the link on the same WiFi.</div></div>
+      </div>
+    </section>
+  </aside>
+</div>
+
+<div class="overlay" id="overlay">
+  <div class="modal" role="dialog" aria-modal="true" aria-labelledby="reqTitle">
+    <div class="avatar" id="reqAvatar"></div>
+    <h3 id="reqTitle"><span id="reqName"></span> wants to view your screen</h3>
+    <div class="meta" id="reqMeta"></div>
+    <div class="timer"><i id="reqBar"></i></div>
+    <div class="timer-label" id="reqLeft"></div>
+    <div class="modal-actions">
+      <button id="deny">Deny</button>
+      <button id="allow"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M20 6 9 17l-5-5"/></svg>Allow</button>
+    </div>
+    <div class="more" id="reqMore"></div>
+  </div>
+</div>
+<div class="overlay" id="rvOverlay">
+  <div class="modal rv-modal" role="dialog" aria-modal="true" aria-labelledby="rvTitle">
+    <div class="rv-head">
+      <div class="avatar" id="rvAvatar"></div>
+      <div><h3 id="rvTitle"></h3><div class="meta" id="rvMeta"></div></div>
+    </div>
+    <div class="rv-img"><img id="rvImg" alt="Your screen with their marks"></div>
+    <div class="rv-comments" id="rvComments"></div>
+    <div class="rv-actions">
+      <button class="ghost" id="rvFolder">Show in folder</button>
+      <button class="ghost" id="rvSave">Save as…</button>
+      <button class="primary" id="rvClose">Close</button>
+    </div>
+  </div>
+</div>
+<div class="toast" id="toast" role="status"></div>
+
+<script>
+const $ = id => document.getElementById(id);
+const esc = s => String(s).replace(/[&<>"']/g, c => ({"&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;"}[c]));
+const COLORS = [["#7c5cff", "#a78bfa"], ["#0ea5e9", "#22d3ee"], ["#f43f5e", "#fb7185"], ["#f59e0b", "#fbbf24"],
+                ["#10b981", "#34d399"], ["#8b5cf6", "#ec4899"], ["#3b82f6", "#818cf8"], ["#14b8a6", "#5eead4"]];
+function colors(name) { let h = 0; for (const c of name) h = (h * 31 + c.charCodeAt(0)) >>> 0; return COLORS[h % COLORS.length]; }
+const avatarStyle = name => { const [a, b] = colors(name); return `background:linear-gradient(135deg,${a},${b})`; };
+const initials = name => name.split(/\s+/).filter(Boolean).slice(0, 2).map(w => w[0].toUpperCase()).join("") || "?";
+const ago = s => s < 60 ? "just now" : s < 3600 ? `${Math.floor(s / 60)} min` : `${Math.floor(s / 3600)} h ${Math.floor(s % 3600 / 60)} min`;
+const ICON = {
+  view: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M2 12s3.6-7 10-7 10 7 10 7-3.6 7-10 7S2 12 2 12Z"/><circle cx="12" cy="12" r="3"/></svg>',
+  phone: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="6" y="2" width="12" height="20" rx="2.5"/><path d="M11 18h2"/></svg>',
+  monitor: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="12" rx="2"/><path d="M8 20h8M12 16v4"/></svg>',
+  shield: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10Z"/><path d="m9 12 2 2 4-4"/></svg>',
+};
+$("ringIcon").innerHTML = ICON.shield;
+
+// Theme: follows Windows until you pick one with the sun/moon button
+const SUN = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M2 12h2M20 12h2M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4"/></svg>';
+const MOON = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12.8A9 9 0 1 1 11.2 3a7 7 0 0 0 9.8 9.8Z"/></svg>';
+const sysDark = matchMedia("(prefers-color-scheme: dark)");
+function setTheme(t) { document.documentElement.dataset.theme = t; $("themeBtn").innerHTML = t === "dark" ? SUN : MOON; }
+setTheme(localStorage.getItem("pixshareTheme") || (sysDark.matches ? "dark" : "light"));
+sysDark.addEventListener("change", e => { if (!localStorage.getItem("pixshareTheme")) setTheme(e.matches ? "dark" : "light"); });
+$("themeBtn").onclick = () => { const t = document.documentElement.dataset.theme === "dark" ? "light" : "dark"; localStorage.setItem("pixshareTheme", t); setTheme(t); };
+
+let api, state = null, editing = false, shownRid = null;
+function toast(msg) { const t = $("toast"); t.textContent = msg; t.classList.add("on"); clearTimeout(t._h); t._h = setTimeout(() => t.classList.remove("on"), 2200); }
+
+function renderPeers() {
+  const q = $("search").value.trim().toLowerCase();
+  const peers = state.peers.filter(p => !q || p.name.toLowerCase().includes(q) || p.ip.includes(q));
+  $("peerCount").textContent = $("navPeers").textContent = state.peers.length;
+  const key = JSON.stringify([peers, q, state.peers.length]);
+  if (key === renderPeers.last) return;  // don't rebuild (and lose hover/focus) when nothing changed
+  renderPeers.last = key;
+  if (!state.peers.length) {
+    $("peers").innerHTML = `<div class="empty"><div class="radar"></div><h3>Looking for PCs…</h3>Nobody else has PixShare open yet. Ask your team to open it on the same office network.</div>`;
+    return;
+  }
+  if (!peers.length) { $("peers").innerHTML = `<div class="empty"><h3>No match</h3>No PC called “${esc(q)}”.</div>`; return; }
+  $("peers").innerHTML = '<div class="grid">' + peers.map(p => {
+    const [a, b] = colors(p.name);
+    return `
+    <div class="pc">
+      <div class="thumb" style="background:linear-gradient(135deg,${a}cc,${b}99)">
+        ${ICON.monitor}
+        <span class="chip"><span class="dot"></span>Online</span>
+        <button class="phone" data-phone="${esc(p.id)}" title="Copy a link to open on your phone" aria-label="Copy phone link">${ICON.phone}</button>
+      </div>
+      <div class="pc-info">
+        <div class="avatar" style="${avatarStyle(p.name)}">${esc(initials(p.name))}</div>
+        <div style="min-width:0"><div class="pc-name" title="${esc(p.name)}">${esc(p.name)}</div><div class="pc-ip">${esc(p.ip)}</div></div>
+      </div>
+      <button class="btn-view" data-view="${esc(p.id)}">${ICON.view}View screen</button>
+    </div>`;
+  }).join("") + "</div>";
+}
+
+function renderViewers() {
+  const v = state.viewers;
+  $("navViewers").textContent = v.length;
+  $("navViewers").classList.toggle("live", v.length > 0);
+  $("liveBanner").classList.toggle("on", v.length > 0);
+  $("liveText").textContent = v.length === 1 ? `${v[0].name} is viewing your screen` : `${v.length} people are viewing your screen`;
+  $("ring").classList.toggle("live", v.length > 0);
+  $("ringIcon").innerHTML = v.length ? ICON.view : ICON.shield;
+  $("statusTitle").textContent = v.length ? (v.length === 1 ? "1 person watching" : `${v.length} people watching`) : "Your screen is private";
+  $("statusText").textContent = v.length ? "Press Stop to end it at any time." : "Nobody can view it unless you press Allow.";
+  const key = JSON.stringify(v.map(x => [x.vid, x.name, Math.floor(x.secs / 60), x.marks, x.hidden, x.comments]));
+  if (key === renderViewers.last) return;
+  renderViewers.last = key;
+  // comment text comes from the viewer: untrusted, always escaped
+  const marks = x => !x.marks && !x.hidden ? "" : `
+        <div class="marks">
+          <div class="marks-row${x.hidden ? " off" : ""}">${x.hidden ? "Marks hidden" : "Drawing on your screen"}
+            <button class="btn-hide" data-hide="${esc(x.vid)}" data-hidden="${x.hidden ? 1 : 0}">${x.hidden ? "Show" : "Hide"}</button></div>
+          ${x.comments.map(c => `<div class="comment"><i>${c.n}</i><span>${esc(c.text)}</span></div>`).join("")}
+        </div>`;
+  $("viewers").innerHTML = v.map(x => `
+    <div class="viewer">
+      <div class="avatar" style="${avatarStyle(x.name)}">${esc(initials(x.name))}</div>
+      <div class="viewer-info"><div class="viewer-name">${esc(x.name)}</div><div class="viewer-meta">${esc(x.ip)} · ${ago(x.secs)}</div></div>
+      <button class="btn-stop" data-stop="${esc(x.vid)}">Stop</button>${marks(x)}
+    </div>`).join("");
+}
+
+function renderRequest() {
+  const r = state.requests[0];
+  $("overlay").classList.toggle("on", !!r);
+  if (!r) { shownRid = null; return; }
+  if (r.rid !== shownRid) {
+    shownRid = r.rid;
+    $("reqAvatar").style.cssText = avatarStyle(r.name);
+    $("reqAvatar").textContent = initials(r.name);
+    $("reqName").textContent = r.name;
+    $("reqMeta").textContent = `From ${r.ip} · they will see your main monitor and hear your PC's sound`;
+    $("allow").focus();
+  }
+  $("reqBar").style.width = (r.left / 30 * 100) + "%";
+  $("reqLeft").textContent = `Declines automatically in ${r.left}s`;
+  $("reqMore").textContent = state.requests.length > 1 ? `+${state.requests.length - 1} more waiting` : "";
+}
+
+// Reviews: a viewer pressed "Send picture". New ones pop up on their own.
+const seenRv = new Set(), openedRv = new Set();
+let shownRv = null;
+function renderReviews() {
+  const list = state.reviews || [];
+  $("rvCount").textContent = list.length;
+  const fresh = list.filter(r => !seenRv.has(r.fid));
+  fresh.forEach(r => seenRv.add(r.fid));
+  if (fresh.length && !shownRv) openReview(fresh[0]);  // newest first
+  const key = JSON.stringify(list.map(r => [r.fid, Math.floor(r.secs / 60), openedRv.has(r.fid)]));
+  if (key === renderReviews.last) return;
+  renderReviews.last = key;
+  // names and comments come from the viewer: untrusted, always escaped
+  $("rvList").innerHTML = list.length ? list.map(r => `
+    <button class="rv-item" data-rv="${esc(r.fid)}">
+      <div class="avatar" style="${avatarStyle(r.name)}">${esc(initials(r.name))}</div>
+      <div class="viewer-info"><div class="viewer-name">${esc(r.name)}</div><div class="viewer-meta">${r.comments.length ? esc(r.comments.length + " comment" + (r.comments.length > 1 ? "s" : "")) : "Marked-up screen"} · ${ago(r.secs)}</div></div>
+      ${openedRv.has(r.fid) ? "" : '<span class="new" title="New"></span>'}
+    </button>`).join("")
+    : `<div class="rv-empty">When someone draws on your screen and presses Send picture, it shows here.</div>`;
+}
+async function openReview(r) {
+  shownRv = r.fid; openedRv.add(r.fid); renderReviews.last = null;
+  $("rvAvatar").style.cssText = avatarStyle(r.name);
+  $("rvAvatar").textContent = initials(r.name);
+  $("rvTitle").textContent = `${r.name} sent you a review`;
+  $("rvMeta").textContent = `From ${r.ip} · saved in Pictures\\PixShare Reviews as ${r.file}`;
+  $("rvComments").innerHTML = r.comments.map(c => `<div class="comment"><i>${Number(c.n)}</i><span>${esc(c.text)}</span></div>`).join("");
+  $("rvImg").removeAttribute("src");
+  $("rvOverlay").classList.add("on");
+  const src = await api.review_image(r.fid);
+  if (shownRv === r.fid && src) $("rvImg").src = src;
+}
+function closeReview() {
+  $("rvOverlay").classList.remove("on"); shownRv = null;
+  const next = (state.reviews || []).find(r => !openedRv.has(r.fid));  // more arrived while this was open
+  if (next) openReview(next);
+}
+$("rvClose").onclick = closeReview;
+$("rvFolder").onclick = () => api.open_review(shownRv);
+$("rvSave").onclick = async () => { const to = await api.save_review(shownRv); if (to) toast("Saved"); };
+$("rvList").onclick = e => { const b = e.target.closest("[data-rv]"); const r = b && state.reviews.find(x => x.fid === b.dataset.rv); if (r) openReview(r); };
+
+function render() {
+  if (!editing) $("meName").textContent = state.me.name;
+  $("meAvatar").style.cssText = avatarStyle(state.me.name);
+  $("meAvatar").textContent = initials(state.me.name);
+  $("meCard").textContent = `This PC: ${state.me.ip}`;
+  $("verCard").textContent = state.version === "dev" ? "PixShare (from source)" : `PixShare v${state.version}`;
+  const up = state.update;
+  $("updateBar").classList.toggle("on", !!up);
+  if (up) {
+    const busy = up.status === "downloading";
+    $("updateText").textContent = `Update available: v${up.version}`;
+    $("updateSub").textContent = busy ? "Downloading… PixShare will restart by itself." : (up.status || "Anyone viewing your screen will be disconnected.");
+    $("updateBtn").disabled = busy;
+    $("updateBtn").textContent = up.status && !busy ? "Try again" : "Install";
+  }
+  $("myLink").textContent = `http://${state.me.ip}:${state.me.port}/view`;
+  $("error").classList.toggle("on", !!state.error);
+  $("error").textContent = state.error || "";
+  renderPeers(); renderViewers(); renderRequest(); renderReviews();
+}
+
+async function refresh() {
+  try { state = await api.state(); render(); } catch (e) { /* window closing */ }
+}
+
+function answer(allow) {
+  const r = state && state.requests[0];
+  if (!r) return;
+  api.answer(r.rid, allow);
+  state.requests.shift(); renderRequest();
+  toast(allow ? `${r.name} can now see your screen` : `Declined ${r.name}`);
+}
+
+document.addEventListener("click", async e => {
+  const b = e.target.closest("button"); if (!b || !api) return;
+  if (b.dataset.view) { const ok = await api.view(b.dataset.view); toast(ok ? "Asking for permission…" : "That PC just went offline"); }
+  if (b.dataset.phone) { const url = await api.copy_phone_link(b.dataset.phone); toast(url ? "Phone link copied. Send it to your phone." : "That PC just went offline"); }
+  if (b.dataset.stop) { api.stop_viewer(b.dataset.stop); toast("Stopped"); }
+  if (b.dataset.hide) { const hide = b.dataset.hidden !== "1"; api.hide_marks(b.dataset.hide, hide); toast(hide ? "Their marks are hidden" : "Their marks are back"); }
+});
+$("copyMine").onclick = async () => { if (!api) return; await api.copy_my_link(); toast("Link copied. Paste it in WhatsApp or Teams."); };
+$("updateBtn").onclick = () => { if (api) { api.install_update(); $("updateBtn").disabled = true; } };
+$("allow").onclick = () => answer(true);
+$("deny").onclick = () => answer(false);
+document.addEventListener("keydown", e => {
+  if (e.key !== "Escape") return;
+  if ($("overlay").classList.contains("on")) answer(false);
+  else if ($("rvOverlay").classList.contains("on")) closeReview();
+});
+$("search").oninput = () => state && renderPeers();
+
+// Nav highlight follows the clicked item
+document.querySelectorAll(".nav a").forEach(a => a.onclick = () => {
+  document.querySelectorAll(".nav a").forEach(x => x.classList.toggle("on", x === a));
+});
+
+// Narrow window: move the right column's cards under the main list, and back
+const mq = matchMedia("(max-width: 880px)");
+const placeCards = () => { const to = mq.matches ? $("rightInline") : $("rightCol"); to.append($("watching"), $("reviews"), $("help")); };
+mq.addEventListener("change", placeCards); placeCards();
+
+$("editName").onclick = () => {
+  if (editing || !state) return;
+  editing = true;
+  const span = $("meName"), input = document.createElement("input");
+  input.value = state.me.name; input.maxLength = 40;
+  span.replaceWith(input); input.focus(); input.select();
+  const done = async save => {
+    if (!editing) return; editing = false;
+    if (save && input.value.trim()) { span.textContent = await api.rename(input.value); toast("Name saved"); }
+    input.replaceWith(span);
+  };
+  input.onkeydown = e => { if (e.key === "Enter") done(true); if (e.key === "Escape") done(false); };
+  input.onblur = () => done(true);
+};
+
+window.addEventListener("pywebviewready", () => { api = window.pywebview.api; refresh(); setInterval(refresh, 700); });
+</script>
+</body>
+</html>

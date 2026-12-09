@@ -1,0 +1,512 @@
+"""PixShare: see who in the office has PixShare open, ask to view their screen, and approve who views yours.
+
+Run:  python pixshare.py [--port 47800] [--name "My PC"]
+Every PC runs the same app. Nobody sees a screen until its owner presses Allow.
+"""
+import argparse
+import asyncio
+import base64
+import ctypes
+import io
+import json
+import os
+import secrets
+import socket
+import subprocess
+import sys
+import threading
+import time
+from pathlib import Path
+from urllib.parse import quote
+
+import numpy as np
+from aiohttp import web
+from aiortc import RTCConfiguration, RTCPeerConnection, RTCRtpSender, RTCSessionDescription
+
+import screen_share_rtc as rtc  # capture + WebRTC tracks (Screen, Sound, ScreenTrack, SoundTrack)
+from overlay import Overlay, premultiplied_bgra
+from updater import Updater
+
+APP_PORT = 47800        # TCP: viewer page and offers
+DISCOVERY_PORT = 47801  # UDP broadcast: "I'm online"
+ASK_SECONDS = 30        # a request nobody answers is declined
+HEIGHTS = (2160, 1440, 1080, 720, 540, 360)  # quality choices in the viewer
+FPS_CHOICES = (60, 30, 24, 15, 10)
+MAX_MARKS_BYTES = 8 * 1024 * 1024  # a see-through picture of a viewer's marks
+PNG_MAGIC = b"\x89PNG\r\n\x1a\n"
+PEER_TIMEOUT = 6        # a PC that stops announcing disappears from the list
+HERE = Path(getattr(sys, "_MEIPASS", Path(__file__).parent))  # files bundled into the exe live in _MEIPASS
+SETTINGS = Path(os.environ.get("APPDATA", Path.home())) / "PixShare" / "settings.json"
+
+
+def load_name():
+    try:
+        return json.loads(SETTINGS.read_text(encoding="utf-8"))["name"]
+    except (OSError, ValueError, KeyError):
+        return os.environ.get("COMPUTERNAME", "My PC").title()
+
+
+def save_name(name):
+    SETTINGS.parent.mkdir(parents=True, exist_ok=True)
+    SETTINGS.write_text(json.dumps({"name": name}), encoding="utf-8")
+
+
+def clean_name(value):
+    return " ".join(str(value or "").split())[:40]  # names come from the network: one short line only
+
+
+class Backend:
+    def __init__(self, port=APP_PORT, name=None):
+        self.port = port
+        self.id = secrets.token_hex(4)  # tells our own beacons apart from other PCs' (two copies can share an IP)
+        self.name = name or load_name()
+        self.peers = {}     # id -> {id, name, ip, port, seen}
+        self.requests = {}  # rid -> {rid, name, ip, at, future}
+        self.viewers = {}   # vid -> {vid, name, ip, since, pc}
+        self._overlay = None  # the see-through layer showing viewers' marks, made on first use
+        self.reviews = []  # finished pictures (this screen + a viewer's marks): {fid, name, ip, at, comments, path}
+        self.loop = None
+        self.error = None
+        self.on_request = lambda: None  # the window sets this to pop itself to the front
+
+    # ---------- start ----------
+    def start(self):
+        ready = threading.Event()
+        threading.Thread(target=self._serve, args=(ready,), daemon=True).start()
+        ready.wait(15)
+        if not self.error:
+            threading.Thread(target=self._announce, daemon=True).start()
+            threading.Thread(target=self._listen, daemon=True).start()
+
+    def _serve(self, ready):
+        self.loop = asyncio.new_event_loop()
+        asyncio.set_event_loop(self.loop)
+        app = web.Application(client_max_size=MAX_MARKS_BYTES + 64 * 1024)  # default 1 MB is too small for a 4K marks PNG
+        app.router.add_get("/view", self.view_page)
+        app.router.add_post("/offer", self.offer)
+        app.router.add_post("/bye", self.bye)
+        app.router.add_post("/settings", self.settings)
+        app.router.add_post("/annotate", self.annotate)
+        app.router.add_post("/snapshot", self.snapshot)
+        # handler_cancellation: a viewer who gives up while waiting takes their request off the owner's screen
+        runner = web.AppRunner(app, handler_cancellation=True, access_log=None)
+        try:
+            self.loop.run_until_complete(runner.setup())
+            self.loop.run_until_complete(web.TCPSite(runner, "0.0.0.0", self.port).start())
+        except OSError as e:
+            self.error = f"Port {self.port} is busy. Is PixShare already open? ({e.strerror or e})"
+            ready.set()
+            return
+        ready.set()
+        self.loop.run_forever()
+
+    # ---------- discovery ----------
+    def _announce(self):
+        while True:
+            beacon = json.dumps({"app": "pixshare", "v": 1, "id": self.id, "name": self.name, "port": self.port})
+            try:
+                with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as s:
+                    s.setsockopt(socket.SOL_SOCKET, socket.SO_BROADCAST, 1)
+                    s.bind((rtc.lan_ip(), 0))  # send on the office network, not a VPN or virtual adapter
+                    s.sendto(beacon.encode(), ("255.255.255.255", DISCOVERY_PORT))
+            except OSError:
+                pass  # network down: try again next round
+            time.sleep(2)
+
+    def _listen(self):
+        s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)  # lets two copies on one PC both listen
+        s.bind(("", DISCOVERY_PORT))
+        while True:
+            data, (ip, _) = s.recvfrom(2048)
+            try:
+                m = json.loads(data)
+                if m.get("app") != "pixshare" or m["id"] == self.id:
+                    continue
+                port = int(m["port"])
+                if not 0 < port < 65536:
+                    continue
+                self.peers[str(m["id"])] = {"id": str(m["id"]), "name": clean_name(m["name"]) or ip, "ip": ip,
+                                            "port": port, "seen": time.time()}
+            except (ValueError, KeyError, TypeError, AttributeError):
+                continue  # not one of ours, or garbled
+
+    # ---------- LAN routes ----------
+    async def view_page(self, request):
+        page = (HERE / "viewer.html").read_text(encoding="utf-8")
+        owner = json.dumps(self.name).replace("<", "\\u003c")  # safe inside <script>
+        return web.Response(text=page.replace("/*OWNER*/\"\"", owner), content_type="text/html")
+
+    async def offer(self, request):
+        try:
+            params = await request.json()
+            sdp, kind = str(params["sdp"]), str(params["type"])
+        except (ValueError, KeyError, TypeError):
+            raise web.HTTPBadRequest(text="bad offer")
+        name = clean_name(params.get("name")) or "Someone"
+        rid = secrets.token_hex(4)
+        future = self.loop.create_future()
+        self.requests[rid] = {"rid": rid, "name": name, "ip": request.remote, "at": time.time(), "future": future}
+        self.on_request()
+        try:
+            allow = await asyncio.wait_for(future, ASK_SECONDS)
+            reason = "denied"
+        except asyncio.TimeoutError:
+            allow, reason = False, "timeout"
+        finally:
+            self.requests.pop(rid, None)
+        if not allow:
+            return web.json_response({"error": reason}, status=403)
+
+        if rtc.screen is None:  # capture starts with the first viewer ever, never before
+            rtc.screen, rtc.sound = rtc.Screen(), rtc.Sound()
+        pc = RTCPeerConnection(RTCConfiguration(iceServers=[]))  # LAN only: no outside STUN servers
+        vid = secrets.token_hex(8)  # also the viewer's secret for /bye
+        self.viewers[vid] = {"vid": vid, "name": name, "ip": request.remote, "since": time.time(), "pc": pc}
+        self._update_capture()
+
+        @pc.on("connectionstatechange")
+        async def on_state():
+            if pc.connectionState in ("failed", "closed"):
+                await self.drop(vid)
+
+        if rtc.sound.name:
+            pc.addTrack(rtc.SoundTrack(rtc.sound))
+        track = rtc.ScreenTrack(rtc.screen)
+        self.viewers[vid]["track"] = track
+        sender = pc.addTrack(track)
+        h264 = [c for c in RTCRtpSender.getCapabilities("video").codecs if c.mimeType == "video/H264"]
+        next(t for t in pc.getTransceivers() if t.sender == sender).setCodecPreferences(h264)
+        await pc.setRemoteDescription(RTCSessionDescription(sdp=sdp, type=kind))
+        await pc.setLocalDescription(await pc.createAnswer())
+        return web.json_response({"sdp": pc.localDescription.sdp, "type": pc.localDescription.type, "vid": vid,
+                                  "screen": screen_size()})  # the viewer draws marks at this size
+
+    async def settings(self, request):
+        # The viewer's secret vid is the key, so one viewer can't change another's stream.
+        v = self.viewers.get(request.query.get("vid", ""))
+        try:
+            height, fps = int(request.query["height"]), int(request.query["fps"])
+        except (KeyError, ValueError):
+            raise web.HTTPBadRequest(text="bad settings")
+        if not v or height not in HEIGHTS or fps not in FPS_CHOICES:
+            raise web.HTTPBadRequest(text="bad settings")
+        v["track"].max_h, v["track"].fps = height, fps
+        self._update_capture()
+        return web.json_response({"height": height, "fps": fps})
+
+    async def annotate(self, request):
+        # Only someone you allowed (and who is still watching) can draw on your screen.
+        v = self.viewers.get(request.query.get("vid", ""))
+        if not v:
+            raise web.HTTPForbidden(text="not viewing")
+        form = await request.post()
+        image = form.get("image")
+        data = image.file.read(MAX_MARKS_BYTES + 1) if hasattr(image, "file") else b""
+        # WebP (quick for the browser to make) or PNG (browsers without WebP, like iPhones)
+        webp = data[:4] == b"RIFF" and data[8:12] == b"WEBP"
+        if not (webp or data.startswith(PNG_MAGIC)) or len(data) > MAX_MARKS_BYTES:
+            raise web.HTTPBadRequest(text="not a PNG or WebP")
+        try:
+            comments = [{"n": int(c["n"]), "text": str(c["text"])[:500]}
+                        for c in json.loads(str(form.get("comments") or "[]"))[:50]]
+            # decoding a 4K PNG takes a while: off the event loop, which also sends the video
+            layer = await self.loop.run_in_executor(None, marks_layer, data, screen_size())
+        except Exception:
+            raise web.HTTPBadRequest(text="bad marks")
+        if still_here := self.viewers.get(request.query["vid"]):  # they may have left while we decoded
+            still_here["layer"], still_here["comments"] = layer, comments
+            self._show_marks()
+        return web.json_response({"hidden": v.get("hidden", False), "onVideo": not self.overlay().excluded})
+
+    async def snapshot(self, request):
+        # The finished picture is made HERE, from the full-resolution capture (not the compressed video).
+        v = self.viewers.get(request.query.get("vid", ""))
+        if not v:
+            raise web.HTTPForbidden(text="not viewing")
+        if not rtc.screen or rtc.screen.latest is None:
+            raise web.HTTPServiceUnavailable(text="no picture yet")
+        frame, fmt = rtc.screen.latest
+        fid = secrets.token_hex(4)
+        path = review_folder() / f"Review {time.strftime('%Y-%m-%d %H-%M-%S')} {fid}.png"  # never the viewer's name: untrusted
+        await self.loop.run_in_executor(None, save_review, frame, fmt, v.get("layer"), path)
+        comments = list(v.get("comments", []))
+        if comments:
+            text = "".join(f"{c['n']}. {c['text']}" + chr(10) for c in comments)
+            path.with_suffix(".txt").write_text(f"From: {v['name']} ({v['ip']})" + chr(10) * 2 + text, encoding="utf-8")
+        self.reviews.append({"fid": fid, "name": v["name"], "ip": v["ip"], "at": time.time(), "comments": comments, "path": path})
+        self.on_request()  # pop the window up with the picture
+        return web.json_response({"ok": True})
+
+    def overlay(self):
+        if not self._overlay:
+            self._overlay = Overlay(*screen_size())
+        return self._overlay
+
+    def _show_marks(self):
+        layers = [v["layer"] for v in self.viewers.values() if v.get("layer") is not None and not v.get("hidden")]
+        if layers or self._overlay:
+            self.overlay().show(composite(layers) if layers else None)
+
+    async def bye(self, request):
+        await self.drop(request.query.get("vid", ""))
+        return web.Response(text="ok")
+
+    async def drop(self, vid):
+        v = self.viewers.pop(vid, None)
+        if v:
+            for s in v["pc"].getSenders():
+                if s.track:
+                    s.track.stop()
+            await v["pc"].close()
+            self._show_marks()  # their marks leave with them
+        self._update_capture()
+
+    def _update_capture(self):
+        rtc.active.set() if self.viewers else rtc.active.clear()  # no viewers: capture nothing
+        if rtc.screen:  # capture only as fast as the fastest viewer needs
+            rtc.screen.fps = max((v["track"].fps for v in self.viewers.values() if "track" in v), default=rtc.FPS)
+
+    # ---------- called from the window (any thread) ----------
+    def answer(self, rid, allow):
+        r = self.requests.get(rid)
+        if r and self.loop:
+            f = r["future"]
+            self.loop.call_soon_threadsafe(lambda: f.done() or f.set_result(bool(allow)))
+
+    def stop_viewer(self, vid):
+        if self.loop:
+            asyncio.run_coroutine_threadsafe(self.drop(vid), self.loop)
+
+    def hide_marks(self, vid, hidden):
+        def apply():
+            if vid in self.viewers:
+                self.viewers[vid]["hidden"] = bool(hidden)
+                self._show_marks()
+        if self.loop:
+            self.loop.call_soon_threadsafe(apply)
+
+    def rename(self, name):
+        name = clean_name(name)
+        if name:
+            self.name = name
+            save_name(name)
+        return self.name
+
+    def state(self):
+        now = time.time()
+        peers = [dict(p) for p in list(self.peers.values()) if now - p["seen"] < PEER_TIMEOUT]
+        return {
+            "me": {"name": self.name, "ip": rtc.lan_ip(), "port": self.port},
+            "error": self.error,
+            "peers": sorted(({k: p[k] for k in ("id", "name", "ip", "port")} for p in peers),
+                            key=lambda p: p["name"].lower()),
+            "requests": [{"rid": r["rid"], "name": r["name"], "ip": r["ip"],
+                          "left": max(0, round(ASK_SECONDS - (now - r["at"])))} for r in list(self.requests.values())],
+            "viewers": [{"vid": v["vid"], "name": v["name"], "ip": v["ip"], "secs": round(now - v["since"]),
+                         "marks": v.get("layer") is not None, "hidden": v.get("hidden", False),
+                         "comments": v.get("comments", [])} for v in list(self.viewers.values())],
+            "reviews": [{"fid": r["fid"], "name": r["name"], "ip": r["ip"], "comments": r["comments"],
+                         "secs": round(now - r["at"]), "file": r["path"].name} for r in reversed(self.reviews)],
+        }
+
+
+class Api:
+    """What the main window's JavaScript can call (pywebview exposes public methods only)."""
+
+    def __init__(self, backend):
+        self._b = backend
+        self._window = None
+        self._updater = None
+
+    def state(self):
+        s = self._b.state()
+        s.update(self._updater.state() if self._updater else {"version": "dev", "update": None})
+        return s
+
+    def install_update(self):
+        import webview
+        # closing every window ends webview.start(), so this copy exits and the new one takes over
+        self._updater.install(lambda: [w.destroy() for w in list(webview.windows)])
+
+    def answer(self, rid, allow):
+        self._b.answer(rid, allow)
+
+    def stop_viewer(self, vid):
+        self._b.stop_viewer(vid)
+
+    def rename(self, name):
+        return self._b.rename(name)
+
+    def _peer_url(self, peer_id):
+        p = self._b.peers.get(peer_id)
+        return p and f"http://{p['ip']}:{p['port']}/view"
+
+    def view(self, peer_id):
+        import webview
+
+        url, p = self._peer_url(peer_id), self._b.peers.get(peer_id)
+        if not url:
+            return False
+        webview.create_window(f"{p['name']} · PixShare", f"{url}?name={quote(self._b.name)}", width=1280, height=760,
+                              min_size=(640, 400), background_color=window_bg())
+        return True
+
+    def copy_phone_link(self, peer_id):
+        url = self._peer_url(peer_id)
+        if url:
+            copy(url)
+        return url
+
+    def hide_marks(self, vid, hidden):
+        self._b.hide_marks(vid, hidden)
+
+    def _review(self, fid):
+        r = next((r for r in self._b.reviews if r["fid"] == fid), None)
+        return r if r and r["path"].exists() else None
+
+    def review_image(self, fid):
+        # Sent to the page as a data URL: the picture is never served on the network.
+        r = self._review(fid)
+        return r and "data:image/png;base64," + base64.b64encode(r["path"].read_bytes()).decode()
+
+    def open_review(self, fid=None):
+        r = self._review(fid)
+        if r:
+            subprocess.run(["explorer", "/select,", str(r["path"])], check=False)
+        else:
+            os.startfile(review_folder())
+
+    def save_review(self, fid):
+        """Save as...: copy the picture wherever the user picks. Returns the new path, or None."""
+        import shutil
+        import webview
+        r = self._review(fid)
+        if not r or not self._window:
+            return None
+        picked = self._window.create_file_dialog(webview.FileDialog.SAVE, save_filename=r["path"].name,
+                                                 file_types=("PNG picture (*.png)",))
+        if not picked:
+            return None
+        target = picked if isinstance(picked, str) else picked[0]
+        shutil.copyfile(r["path"], target)
+        return target
+
+    def copy_my_link(self):
+        url = f"http://{rtc.lan_ip()}:{self._b.port}/view"
+        copy(url)
+        return url
+
+
+def screen_size():
+    # shortcut: assumes the captured monitor is the primary one (dxcam's default); fine for one-monitor desks.
+    u = ctypes.windll.user32
+    return u.GetSystemMetrics(0), u.GetSystemMetrics(1)
+
+
+def review_folder():
+    # The real Pictures folder (it may have moved to OneDrive), falling back to the home folder.
+    path = Path.home() / "Pictures"
+    try:
+        buf = ctypes.c_wchar_p()
+        guid = (ctypes.c_byte * 16)(*bytes.fromhex("30c1da33aeb5ba4f9e60c3f3b1ab2d06"))  # FOLDERID_Pictures
+        if ctypes.windll.shell32.SHGetKnownFolderPath(ctypes.byref(guid), 0, None, ctypes.byref(buf)) == 0:
+            path = Path(buf.value)
+            ctypes.windll.ole32.CoTaskMemFree(buf)
+    except (AttributeError, OSError):
+        pass
+    folder = path / "PixShare Reviews"
+    folder.mkdir(parents=True, exist_ok=True)
+    return folder
+
+
+def save_review(frame, fmt, layer, path):
+    """Full-resolution screen frame + the viewer's marks (premultiplied BGRA) -> lossless PNG."""
+    from PIL import Image
+    rgb = frame[..., 2::-1] if fmt == "bgra" else frame[..., :3]  # dxcam gives BGRA; the slow fallback gives RGB
+    if layer is not None:
+        h, w = rgb.shape[:2]
+        if layer.shape[:2] != (h, w):  # the slow fallback captures every monitor: fit the marks onto it
+            layer = np.asarray(Image.fromarray(layer).resize((w, h), Image.BILINEAR))
+        marks, a = layer[..., 2::-1].astype(np.uint16), layer[..., 3:4].astype(np.uint16)
+        rgb = (marks + rgb.astype(np.uint16) * (255 - a) // 255).astype(np.uint8)
+    Image.fromarray(np.ascontiguousarray(rgb)).save(path, "PNG")
+
+
+def marks_layer(png, size):
+    """A viewer's see-through PNG -> premultiplied BGRA at screen size, or None when it is empty."""
+    from PIL import Image
+    im = Image.open(io.BytesIO(png))
+    if im.width * im.height > 4096 * 4096:
+        raise ValueError("too big")  # a tiny file can still claim a huge picture
+    im = im.convert("RGBA")
+    if im.size != size:
+        im = im.resize(size, Image.BILINEAR)
+    rgba = np.asarray(im)
+    return premultiplied_bgra(rgba) if rgba[..., 3].any() else None
+
+
+def composite(layers):
+    """Stack several viewers' marks (premultiplied BGRA), later ones on top."""
+    out = layers[0]
+    for top in layers[1:]:
+        out = (top + out.astype(np.uint16) * (255 - top[..., 3:4]) // 255).astype(np.uint8)
+    return out
+
+
+def window_bg():
+    # Match the page's first paint to the Windows theme, so a light window doesn't flash dark on open.
+    try:
+        import winreg
+        with winreg.OpenKey(winreg.HKEY_CURRENT_USER, r"Software\Microsoft\Windows\CurrentVersion\Themes\Personalize") as k:
+            light = winreg.QueryValueEx(k, "AppsUseLightTheme")[0]
+    except OSError:
+        light = 1
+    return "#f3f2fa" if light else "#0f0e17"
+
+
+def copy(text):
+    # clip.exe: no extra dependency; CREATE_NO_WINDOW so no console flashes
+    subprocess.run(["clip"], input=text.encode(), creationflags=0x08000000, check=False)
+
+
+def bring_to_front(window):
+    import winsound
+
+    try:
+        window.restore()
+        window.show()
+        window.on_top = True
+        threading.Timer(1.5, lambda: setattr(window, "on_top", False)).start()
+    except Exception:
+        pass  # window closing
+    winsound.MessageBeep(winsound.MB_ICONASTERISK)
+
+
+def main():
+    import ctypes
+    import webview
+
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--port", type=int, default=APP_PORT)
+    parser.add_argument("--name")
+    args = parser.parse_args()
+    try:
+        ctypes.windll.shcore.SetProcessDpiAwareness(1)
+    except Exception:
+        pass
+    backend = Backend(args.port, args.name)
+    backend.start()
+    api = Api(backend)
+    window = webview.create_window("PixShare", str(HERE / "pixshare_ui.html"), js_api=api, width=1060, height=700,
+                                   min_size=(780, 520), background_color=window_bg())
+    api._window = window
+    api._updater = Updater()  # checks GitHub for a newer release (built exe only)
+    backend.on_request = lambda: bring_to_front(window)
+    # Not private: keeps the UI's saved choices (theme, viewer quality/fps) between runs.
+    webview.start(private_mode=False, storage_path=str(SETTINGS.parent / "webview"))
+    os._exit(0)  # window closed: end now, even if a capture/audio thread is still busy (frees the port for an update)
+
+
+if __name__ == "__main__":
+    main()

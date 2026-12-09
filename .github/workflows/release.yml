@@ -1,0 +1,41 @@
+# Push a tag like v1.0.1 -> builds PixShare.exe on GitHub and publishes it as a Release.
+# Every PixShare then shows "Update available" and installs it after checking its SHA-256.
+name: Release
+on:
+  push:
+    tags: ["v*.*.*"]
+permissions:
+  contents: write
+jobs:
+  build:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.14"
+      - run: pip install -r requirements.txt
+      - name: Stamp the version
+        shell: bash
+        run: |
+          v="${GITHUB_REF_NAME#v}"
+          sed -i "s/^VERSION = \"dev\"/VERSION = \"$v\"/" updater.py
+          grep -q "^VERSION = \"$v\"" updater.py
+      - name: Self-checks
+        run: python updater.py
+      - name: Build PixShare.exe
+        run: >
+          python -m PyInstaller --onefile --windowed --name PixShare --icon pixshare.ico
+          --add-data "pixshare_ui.html;." --add-data "viewer.html;."
+          --exclude-module cv2 --exclude-module tkinter
+          --collect-all aiortc --collect-all av --collect-all dxcam --collect-all aioice
+          --collect-all soundcard --collect-all webview --collect-all clr_loader --collect-all pythonnet
+          --noconfirm pixshare.py
+      - name: Fingerprint
+        shell: bash
+        run: cd dist && sha256sum PixShare.exe > PixShare.exe.sha256 && cat PixShare.exe.sha256
+      - name: Publish the release
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release create "$GITHUB_REF_NAME" dist/PixShare.exe dist/PixShare.exe.sha256 --title "PixShare $GITHUB_REF_NAME" --generate-notes
