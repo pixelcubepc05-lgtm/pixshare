@@ -105,6 +105,16 @@ class Screen:
             time.sleep(max(0, 1 / self.fps - (time.perf_counter() - start)))
 
 
+hidden = False  # the owner's "Hide my screen": viewers get a blur and silence, never the real picture or sound
+
+
+def blur(frame):
+    """Shrink to ~48 px wide and scale back up: shapes and colours only, no readable detail."""
+    w, h = frame.width, frame.height
+    tiny = frame.reformat(width=48, height=max(2, 48 * h // w // 2 * 2), format="yuv420p")
+    return tiny.reformat(width=w, height=h, format="yuv420p", interpolation="BICUBIC")
+
+
 def fit(w, h, max_w=MAX_W, max_h=MAX_H):
     scale = min(1, max_w / w, max_h / h)
     return int(w * scale) // 2 * 2, int(h * scale) // 2 * 2  # H.264 needs even sizes
@@ -129,6 +139,8 @@ class ScreenTrack(VideoStreamTrack):
         img, fmt = self.screen.latest
         w, h = fit(img.shape[1], img.shape[0], self.max_h * 16 // 9, self.max_h)
         frame = VideoFrame.from_ndarray(img, format=fmt).reformat(width=w, height=h, format="yuv420p")
+        if hidden:
+            frame = blur(frame)
         frame.pts, frame.time_base = self._pts, fractions.Fraction(1, 90000)
         return frame
 
@@ -191,6 +203,8 @@ class SoundTrack(MediaStreamTrack):
         try:
             pcm = await asyncio.to_thread(self.q.get, timeout=0.1)
         except queue.Empty:  # capture stopped: send silence so the call stays up
+            pcm = np.zeros((1, Sound.CHUNK * 2), np.int16)
+        if hidden:
             pcm = np.zeros((1, Sound.CHUNK * 2), np.int16)
         frame = AudioFrame.from_ndarray(pcm, format="s16", layout="stereo")
         frame.sample_rate = Sound.RATE

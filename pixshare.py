@@ -68,6 +68,7 @@ class Backend:
         self.loop = None
         self.error = None
         self.on_request = lambda: None  # the window sets this to pop itself to the front
+        self.hotkey = False  # True once Ctrl+Shift+H is ours
 
     # ---------- start ----------
     def start(self):
@@ -88,6 +89,7 @@ class Backend:
         app.router.add_post("/settings", self.settings)
         app.router.add_post("/annotate", self.annotate)
         app.router.add_post("/snapshot", self.snapshot)
+        app.router.add_get("/status", self.status)
         # handler_cancellation: a viewer who gives up while waiting takes their request off the owner's screen
         runner = web.AppRunner(app, handler_cancellation=True, access_log=None)
         try:
@@ -224,19 +226,33 @@ class Backend:
         v = self.viewers.get(request.query.get("vid", ""))
         if not v:
             raise web.HTTPForbidden(text="not viewing")
-        if not rtc.screen or rtc.screen.latest is None:
+        if rtc.hidden:  # the real screen must not leave this PC while it's hidden
+            return web.json_response({"error": "hidden"}, status=409)
+        if not await self.loop.run_in_executor(None, self.make_review, v):
             raise web.HTTPServiceUnavailable(text="no picture yet")
+        self.on_request()  # pop the window up with the picture
+        return web.json_response({"ok": True})
+
+    async def status(self, request):
+        if request.query.get("vid", "") not in self.viewers:
+            raise web.HTTPForbidden(text="not viewing")
+        return web.json_response({"hidden": rtc.hidden})
+
+    def make_review(self, v, mine=False):
+        """This screen at full resolution + viewer v's marks -> PNG (+ .txt of comments). Returns the fid, or None."""
+        if not rtc.screen or rtc.screen.latest is None:
+            return None
         frame, fmt = rtc.screen.latest
         fid = secrets.token_hex(4)
         path = review_folder() / f"Review {time.strftime('%Y-%m-%d %H-%M-%S')} {fid}.png"  # never the viewer's name: untrusted
-        await self.loop.run_in_executor(None, save_review, frame, fmt, v.get("layer"), path)
+        save_review(frame, fmt, v.get("layer"), path)
         comments = list(v.get("comments", []))
         if comments:
             text = "".join(f"{c['n']}. {c['text']}" + chr(10) for c in comments)
             path.with_suffix(".txt").write_text(f"From: {v['name']} ({v['ip']})" + chr(10) * 2 + text, encoding="utf-8")
-        self.reviews.append({"fid": fid, "name": v["name"], "ip": v["ip"], "at": time.time(), "comments": comments, "path": path})
-        self.on_request()  # pop the window up with the picture
-        return web.json_response({"ok": True})
+        self.reviews.append({"fid": fid, "name": v["name"], "ip": v["ip"], "at": time.time(), "comments": comments, "path": path,
+                             "mine": mine})  # mine: the owner saved it, the viewer didn't send it
+        return fid
 
     def overlay(self):
         if not self._overlay:
@@ -286,6 +302,10 @@ class Backend:
         if self.loop:
             self.loop.call_soon_threadsafe(apply)
 
+    def set_hidden(self, hidden):
+        rtc.hidden = bool(hidden)
+        return rtc.hidden
+
     def rename(self, name):
         name = clean_name(name)
         if name:
@@ -298,6 +318,7 @@ class Backend:
         peers = [dict(p) for p in list(self.peers.values()) if now - p["seen"] < PEER_TIMEOUT]
         return {
             "me": {"name": self.name, "ip": rtc.lan_ip(), "port": self.port},
+            "hidden": rtc.hidden, "hotkey": self.hotkey,
             "error": self.error,
             "peers": sorted(({k: p[k] for k in ("id", "name", "ip", "port")} for p in peers),
                             key=lambda p: p["name"].lower()),
@@ -307,7 +328,7 @@ class Backend:
                          "marks": v.get("layer") is not None, "hidden": v.get("hidden", False),
                          "comments": v.get("comments", [])} for v in list(self.viewers.values())],
             "reviews": [{"fid": r["fid"], "name": r["name"], "ip": r["ip"], "comments": r["comments"],
-                         "secs": round(now - r["at"]), "file": r["path"].name} for r in reversed(self.reviews)],
+                         "secs": round(now - r["at"]), "file": r["path"].name, "mine": r.get("mine", False)} for r in reversed(self.reviews)],
         }
 
 
@@ -360,6 +381,14 @@ class Api:
 
     def hide_marks(self, vid, hidden):
         self._b.hide_marks(vid, hidden)
+
+    def set_hidden(self, hidden):
+        return self._b.set_hidden(hidden)
+
+    def save_picture(self, vid):
+        """Owner side: this screen + viewer vid's marks, saved like a sent picture. Returns the fid, or None."""
+        v = self._b.viewers.get(vid)
+        return v and self._b.make_review(v, mine=True)
 
     def _review(self, fid):
         r = next((r for r in self._b.reviews if r["fid"] == fid), None)
@@ -454,6 +483,30 @@ def composite(layers):
     return out
 
 
+def listen_hotkey(backend):
+    """Ctrl+Shift+H hides/shows the screen, even when PixShare is minimized. Skipped if another app owns it."""
+    from ctypes import wintypes
+    u = ctypes.WinDLL("user32", use_last_error=True)
+    MOD_CONTROL, MOD_SHIFT, MOD_NOREPEAT, WM_HOTKEY = 0x2, 0x4, 0x4000, 0x312
+    if not u.RegisterHotKey(None, 1, MOD_CONTROL | MOD_SHIFT | MOD_NOREPEAT, ord("H")):
+        return
+    backend.hotkey = True
+    msg = wintypes.MSG()
+    while u.GetMessageW(ctypes.byref(msg), None, 0, 0) > 0:
+        if msg.message == WM_HOTKEY:
+            backend.set_hidden(not rtc.hidden)
+            u.MessageBeep(0x40 if rtc.hidden else 0)  # a sound, since the window may be out of sight
+
+
+def keep_out_of_capture(window):
+    """Viewers and saved pictures never show PixShare's own window (Windows 10 2004+; older ones just show it)."""
+    from overlay import WDA_EXCLUDEFROMCAPTURE, user32
+    try:
+        user32.SetWindowDisplayAffinity(window.native.Handle.ToInt64(), WDA_EXCLUDEFROMCAPTURE)
+    except Exception:
+        pass
+
+
 def window_bg():
     # Match the page's first paint to the Windows theme, so a light window doesn't flash dark on open.
     try:
@@ -503,6 +556,8 @@ def main():
     api._window = window
     api._updater = Updater()  # checks GitHub for a newer release (built exe only)
     backend.on_request = lambda: bring_to_front(window)
+    window.events.shown += lambda: keep_out_of_capture(window)
+    threading.Thread(target=listen_hotkey, args=(backend,), daemon=True).start()
     # Not private: keeps the UI's saved choices (theme, viewer quality/fps) between runs.
     webview.start(private_mode=False, storage_path=str(SETTINGS.parent / "webview"))
     os._exit(0)  # window closed: end now, even if a capture/audio thread is still busy (frees the port for an update)

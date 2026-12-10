@@ -107,6 +107,8 @@ Call it about every **700 ms** (polling). Returns:
 | `open_review(fid)` | "Show in folder" | opens Explorer with the file selected |
 | `save_review(fid)` | "Save as…" | opens a Save dialog and copies the picture; returns the new path, or `null` if cancelled |
 | `hide_marks(vid, hidden)` | Hide / Show in "Watching you" | – (the viewer is told on their next mark) |
+| `set_hidden(hidden)` | Hide my screen / Show my screen (red bar) | the new state. While hidden, viewers get a heavy blur and silence (made on this PC, so the real picture never leaves it) and `/snapshot` is refused. **Ctrl+Shift+H** does the same from anywhere (`state.hotkey` is true when PixShare got that shortcut) |
+| `save_picture(vid)` | Save picture in "Watching you" | the review's fid (it opens like a sent picture, titled "Your screen with X's marks", `mine: true`), or `null` |
 
 - The API is ready only after the `pywebviewready` event: `window.addEventListener("pywebviewready", () => { api = window.pywebview.api; ... })`.
 - **Security:** names come from other PCs, so they are untrusted. Always insert them with `textContent` or escape them. Never put a raw name into `innerHTML`.
@@ -143,7 +145,9 @@ The video keeps playing. A see-through `<canvas>` sits exactly on the video pict
 - Every change (and each stroke while it is drawn) goes to `POST /annotate?vid=<vid>` as `multipart/form-data`: `image` = the marks only, transparent, WebP (or PNG where the browser can't make WebP), and `comments` = JSON `[{"n": 1, "text": "…"}]`. One upload at a time, always the latest marks. Reply: `{"hidden": bool, "onVideo": bool}`; `403` = not viewing any more.
 - `hidden`: the owner pressed Hide. Show a red note. `onVideo`: the owner's Windows can't keep the marks out of screen capture (before Windows 10 2004), so the canvas goes invisible and you see the marks inside the video instead.
 - **Owner side:** the marks appear on their main monitor in a click-through, always-on-top layer that is left out of screen capture, so they never show twice in the video. They disappear on Done, Stop, or when the viewer leaves. Nothing is saved unless the viewer presses **Send picture**.
-- **Send picture**: waits until the owner has your latest marks, then `POST /snapshot?vid=<vid>` (no body). The owner's PixShare builds the picture itself from its **full-resolution screen capture** (not the compressed video) plus your marks, saves a lossless PNG, and pops it up. `200` = sent. You can keep drawing afterwards.
+- **Send picture**: waits until the owner has your latest marks, then `POST /snapshot?vid=<vid>` (no body). The owner's PixShare builds the picture itself from its **full-resolution screen capture** (not the compressed video) plus your marks, saves a lossless PNG, and pops it up. `200` = sent, `409` = the owner has hidden their screen. You can keep drawing afterwards.
+- **Hidden screen**: every 1.5 s the page asks `GET /status?vid=<vid>` → `{"hidden": bool}` and shows "OWNER hid their screen for a moment" over the blurred video.
+- PixShare's own main window is kept out of screen capture (Windows 10 2004+), so viewers and saved pictures never show it.
 - Marks are stored as objects (not pixels) and redrawn, so Select/Undo/Redo work. Line widths and text size scale with the screen size.
 
 ### What the viewer JS must keep
@@ -165,9 +169,9 @@ const OWNER = /*OWNER*/"";   // the server replaces /*OWNER*/"" with the owner's
 ---
 
 ## What the UI must keep
-1. `pixshare_ui.html` uses only `window.pywebview.api` (the 11 calls above), after `pywebviewready`.
+1. `pixshare_ui.html` uses only `window.pywebview.api` (the 13 calls above), after `pywebviewready`.
 2. `viewer.html` contains the literal text `/*OWNER*/""` exactly once.
-3. `viewer.html` keeps the endpoints `/offer`, `/settings`, `/bye`, `/annotate`, `/snapshot` and their behaviour.
+3. `viewer.html` keeps the endpoints `/offer`, `/settings`, `/bye`, `/annotate`, `/snapshot`, `/status` and their behaviour.
 4. Untrusted names are never inserted as HTML.
 5. No external resources (fonts, CDNs, images from the internet).
 6. File names stay `pixshare_ui.html` and `viewer.html`.

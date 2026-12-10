@@ -112,6 +112,10 @@
   .vtoast { position: fixed; left: 50%; bottom: 80px; transform: translate(-50%, 10px); opacity: 0; z-index: 12; background: #1c1b2e; color: #fff; padding: 10px 18px;
             border-radius: 999px; font-weight: 500; pointer-events: none; transition: .2s; box-shadow: 0 10px 30px rgba(0,0,0,.4); }
   .vtoast.on { opacity: 1; transform: translate(-50%, 0); }
+  .hiddencard { position: fixed; left: 50%; top: 50%; transform: translate(-50%, -50%); z-index: 6; display: none; pointer-events: none;
+    background: rgba(28,27,46,.88); color: #fff; padding: 16px 24px; border-radius: 16px; text-align: center; font-weight: 600; max-width: 86vw; }
+  .hiddencard.on { display: block; }
+  .hiddencard span { display: block; font-weight: 400; font-size: 13px; opacity: .75; margin-top: 4px; }
 
   /* Phones */
   @media (max-width: 640px) {
@@ -214,6 +218,7 @@
   </div>
 </div>
 <div class="vtoast" id="vtoast" role="status"></div>
+<div class="hiddencard" id="hiddenCard" role="status"><b id="hiddenText"></b><span>It comes back when they're ready.</span></div>
 
 <script>
 const OWNER = /*OWNER*/"";
@@ -296,6 +301,14 @@ $("stopBtn").onclick = () => {
   if (document.fullscreenElement) document.exitFullscreen();
   message("You stopped viewing", `You can ask ${OWNER} again any time.`);
 };
+
+// the owner's "Hide my screen": the video turns to a blur, this says why
+$("hiddenText").textContent = `${OWNER} hid their screen for a moment`;
+setInterval(async () => {
+  if (!vid) { $("hiddenCard").classList.remove("on"); return; }
+  const r = await fetch(`/status?vid=${vid}`).then(r => r.ok ? r.json() : null).catch(() => null);
+  if (r) $("hiddenCard").classList.toggle("on", r.hidden);
+}, 1500);
 
 // sound: browsers only autoplay muted video
 $("soundBtn").onclick = () => {
@@ -623,7 +636,7 @@ $("sendPic").onclick = async () => {
   while (sending) await new Promise(r => setTimeout(r, 30));  // their screen must have your latest marks first
   const res = vid ? await fetch(`/snapshot?vid=${vid}`, {method: "POST"}).catch(() => null) : null;
   btn.disabled = false;
-  toast(res && res.ok ? `Picture sent to ${OWNER}` : `Couldn't send the picture. Try again.`);
+  toast(res && res.ok ? `Picture sent to ${OWNER}` : res && res.status === 409 ? `${OWNER} has hidden their screen. Try again when it's back.` : `Couldn't send the picture. Try again.`);
 };
 $("clearBtn").onclick = () => { if (!marks.length) return; remember(); marks = []; selected = null; redraw(); };
 document.querySelectorAll("#tools [data-tool]").forEach(b => b.onclick = () => {

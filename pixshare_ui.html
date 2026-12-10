@@ -45,6 +45,7 @@ body, .side, .search, .me, .card, .pc, .empty, .modal { transition: background-c
 .logo-mark { position: relative; width: 36px; height: 36px; border-radius: 11px; background: var(--brand); display: grid; place-items: center; color: #fff; box-shadow: 0 6px 16px rgba(124,92,255,.35); }
 .logo-mark.has-update::after { content: ""; position: absolute; top: -3px; right: -3px; width: 12px; height: 12px; border-radius: 50%; background: var(--bad); border: 2px solid var(--panel); }
 .vpill { display: inline-block; margin-left: 6px; font-size: 11px; font-weight: 600; padding: 1px 8px; border-radius: 99px; cursor: pointer; }
+.vpill[hidden] { display: none; }
 .vpill.new { background: var(--bad); color: #fff; }
 .vpill.done { background: var(--ok-bg); color: var(--ok); cursor: default; }
 .nav-label { font-size: 11px; letter-spacing: .08em; text-transform: uppercase; color: var(--muted); padding: 0 10px 8px; }
@@ -71,6 +72,13 @@ body, .side, .search, .me, .card, .pc, .empty, .modal { transition: background-c
 
 .livebar { display: none; align-items: center; gap: 12px; background: var(--bad); color: #fff; padding: 12px 18px; border-radius: 16px; margin-bottom: 16px; font-weight: 600; box-shadow: 0 8px 22px rgba(240,68,82,.3); }
 .livebar.on { display: flex; }
+.livebar .acts { margin-left: auto; display: flex; gap: 8px; }
+.livebar .acts button { margin-left: 0; white-space: nowrap; }
+.livebar .acts .solid { background: #fff; color: var(--bad); }
+.livebar .acts .solid:hover { background: #fff; opacity: .9; }
+.livebar.private { background: #1c1b2e; box-shadow: 0 8px 22px rgba(0,0,0,.3); }
+.livebar.private .pulse { animation: none; background: #8f8ca8; }
+.livebar.private .acts .solid { color: #1c1b2e; }
 .livebar .pulse { width: 10px; height: 10px; border-radius: 50%; background: #fff; animation: pulse 1.4s infinite; }
 .livebar button { margin-left: auto; background: rgba(255,255,255,.2); padding: 6px 14px; border-radius: 99px; font-weight: 600; }
 .livebar button:hover { background: rgba(255,255,255,.32); }
@@ -198,10 +206,12 @@ body, .side, .search, .me, .card, .pc, .empty, .modal { transition: background-c
 
 /* A viewer drawing on your screen: their comments, and a switch to hide their marks */
 .marks { flex-basis: 100%; margin: 2px 0 2px 44px; display: flex; flex-direction: column; gap: 6px; }
-.marks-row { display: flex; align-items: center; gap: 6px; font-size: 11px; color: var(--violet); font-weight: 600; }
+.marks-row { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; font-size: 11px; color: var(--violet); font-weight: 600; }
 .marks-row.off { color: var(--muted); }
 .btn-hide { font-size: 11px; font-weight: 600; color: var(--body); background: var(--soft); border-radius: 99px; padding: 3px 9px; }
 .btn-hide:hover { background: var(--line); }
+.marks-row > span { margin-left: auto; white-space: nowrap; }
+.btn-save { margin-left: 4px; color: var(--violet); background: var(--tint); }
 .comment { display: flex; gap: 7px; font-size: 12px; color: var(--text); user-select: text; overflow-wrap: anywhere; }
 .comment i { font-style: normal; width: 18px; height: 18px; border-radius: 50%; background: var(--violet); color: #fff; font-size: 10px; font-weight: 700; display: grid; place-items: center; flex: none; }
 
@@ -254,7 +264,7 @@ body, .side, .search, .me, .card, .pc, .empty, .modal { transition: background-c
       </div>
     </div>
 
-    <div class="livebar" id="liveBanner" role="alert"><span class="pulse"></span><span id="liveText"></span><button onclick="document.getElementById('watching').scrollIntoView({behavior:'smooth'})">See who</button></div>
+    <div class="livebar" id="liveBanner" role="alert"><span class="pulse"></span><span id="liveText"></span><span class="acts"><button class="solid" id="hideBtn">Hide my screen</button><button onclick="document.getElementById('watching').scrollIntoView({behavior:'smooth'})">See who</button></span></div>
     <div class="updatebar" id="updateBar" role="status"><span id="updateText"></span><span class="sub" id="updateSub"></span><button id="updateBtn">Install</button></div>
     <div class="updatebar done" id="updatedBar" role="status"><span class="tick">&#10003;</span><span id="updatedText"></span><span class="sub">You're on the newest PixShare.</span><button id="updatedOk">Got it</button></div>
     <div class="error" id="error" role="alert"></div>
@@ -396,7 +406,12 @@ function renderViewers() {
   $("navViewers").textContent = v.length;
   $("navViewers").classList.toggle("live", v.length > 0);
   $("liveBanner").classList.toggle("on", v.length > 0);
-  $("liveText").textContent = v.length === 1 ? `${v[0].name} is viewing your screen` : `${v.length} people are viewing your screen`;
+  $("liveText").textContent = state.hidden ? "Your screen is hidden. Viewers see a blur and hear nothing."
+    : v.length === 1 ? `${v[0].name} is viewing your screen` : `${v.length} people are viewing your screen`;
+  $("liveBanner").classList.toggle("private", !!state.hidden);
+  $("hideBtn").textContent = state.hidden ? "Show my screen" : "Hide my screen";
+  $("hideBtn").title = (state.hidden ? "Let viewers see your screen again" : "Blur your screen for viewers while you do something private")
+    + (state.hotkey ? " (Ctrl+Shift+H)" : "");
   $("ring").classList.toggle("live", v.length > 0);
   $("ringIcon").innerHTML = v.length ? ICON.view : ICON.shield;
   $("statusTitle").textContent = v.length ? (v.length === 1 ? "1 person watching" : `${v.length} people watching`) : "Your screen is private";
@@ -408,7 +423,7 @@ function renderViewers() {
   const marks = x => !x.marks && !x.hidden ? "" : `
         <div class="marks">
           <div class="marks-row${x.hidden ? " off" : ""}">${x.hidden ? "Marks hidden" : "Drawing on your screen"}
-            <button class="btn-hide" data-hide="${esc(x.vid)}" data-hidden="${x.hidden ? 1 : 0}">${x.hidden ? "Show" : "Hide"}</button></div>
+            <span><button class="btn-hide" data-hide="${esc(x.vid)}" data-hidden="${x.hidden ? 1 : 0}">${x.hidden ? "Show" : "Hide"}</button>${x.marks ? `<button class="btn-hide btn-save" data-save="${esc(x.vid)}" title="Save your screen with their marks as a full-quality picture">Save picture</button>` : ""}</span></div>
           ${x.comments.map(c => `<div class="comment"><i>${c.n}</i><span>${esc(c.text)}</span></div>`).join("")}
         </div>`;
   $("viewers").innerHTML = v.map(x => `
@@ -461,7 +476,7 @@ async function openReview(r) {
   shownRv = r.fid; openedRv.add(r.fid); renderReviews.last = null;
   $("rvAvatar").style.cssText = avatarStyle(r.name);
   $("rvAvatar").textContent = initials(r.name);
-  $("rvTitle").textContent = `${r.name} sent you a review`;
+  $("rvTitle").textContent = r.mine ? `Your screen with ${r.name}'s marks` : `${r.name} sent you a review`;
   $("rvMeta").textContent = `From ${r.ip} · saved in Pictures\\PixShare Reviews as ${r.file}`;
   $("rvComments").innerHTML = r.comments.map(c => `<div class="comment"><i>${Number(c.n)}</i><span>${esc(c.text)}</span></div>`).join("");
   $("rvImg").removeAttribute("src");
@@ -525,12 +540,14 @@ document.addEventListener("click", async e => {
   if (b.dataset.view) { const ok = await api.view(b.dataset.view); toast(ok ? "Asking for permission…" : "That PC just went offline"); }
   if (b.dataset.phone) { const url = await api.copy_phone_link(b.dataset.phone); toast(url ? "Phone link copied. Send it to your phone." : "That PC just went offline"); }
   if (b.dataset.stop) { api.stop_viewer(b.dataset.stop); toast("Stopped"); }
+  if (b.dataset.save) { b.disabled = true; const fid = await api.save_picture(b.dataset.save); b.disabled = false; if (!fid) toast("Couldn't save the picture. Try again."); else refresh(); }
   if (b.dataset.hide) { const hide = b.dataset.hidden !== "1"; api.hide_marks(b.dataset.hide, hide); toast(hide ? "Their marks are hidden" : "Their marks are back"); }
 });
 $("copyMine").onclick = async () => { if (!api) return; await api.copy_my_link(); toast("Link copied. Paste it in WhatsApp or Teams."); };
 let updatedSeen = false;
 $("updatedOk").onclick = () => { updatedSeen = true; $("updatedBar").classList.remove("on"); };
 $("verPill").onclick = () => { if (state.update) $("updateBar").scrollIntoView({behavior: "smooth"}); };
+$("hideBtn").onclick = async () => { if (!api) return; state.hidden = await api.set_hidden(!state.hidden); render(); toast(state.hidden ? "Hidden. Viewers see a blur." : "Viewers can see your screen again"); };
 $("updateBtn").onclick = () => { if (api) { api.install_update(); $("updateBtn").disabled = true; } };
 $("allow").onclick = () => answer(true);
 $("deny").onclick = () => answer(false);

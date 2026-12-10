@@ -1,11 +1,11 @@
-"""Shows pixshare_ui.html at http://127.0.0.1:47890/ with fake data (no backend). Add #req, #view, #view-marks, #rv, #update, #updated or #empty (with ?x before it) for other states."""
+"""Shows pixshare_ui.html at http://127.0.0.1:47890/ with fake data (no backend). Add #req, #view, #view-marks, #rv, #update, #updated, #hidden or #empty (with ?x before it) for other states."""
 import http.server
 from pathlib import Path
 
 UI = Path(__file__).with_name("pixshare_ui.html")
 MOCK = """<script>
 const S = {me: {name: "Lead PC", ip: "192.168.1.17", port: 47800}, error: null, version: location.hash.includes("updated") ? "1.0.1" : "1.0.0",
-  updated: location.hash.includes("updated"),
+  updated: location.hash.includes("updated"), hidden: location.hash.includes("hidden"), hotkey: true,
   update: /update(?!d)/.test(location.hash) ? {version: "1.0.1", status: null} : null,
   peers: [{id: "a", name: "Nimal Design", ip: "192.168.1.21", port: 47800}, {id: "b", name: "Kasun Perera", ip: "192.168.1.22", port: 47800},
           {id: "c", name: "Ama 3D", ip: "192.168.1.30", port: 47800}, {id: "d", name: "Motion Room PC", ip: "192.168.1.41", port: 47800}],
@@ -30,6 +30,9 @@ window.pywebview = {api: {
   open_review: async fid => { calls.push(["open_review", fid]); },
   save_review: async fid => { calls.push(["save_review", fid]); return "C:/x.png"; },
   install_update: async () => { calls.push(["install_update"]); S.update.status = "downloading"; },
+  set_hidden: async h => { calls.push(["set_hidden", h]); S.hidden = h; return h; },
+  save_picture: async vid => { calls.push(["save_picture", vid]); const fid = "p" + Date.now();
+    S.reviews.unshift({fid, name: "Nimal Design", ip: "192.168.1.21", secs: 0, file: "Review x.png", mine: true, comments: S.viewers[0].comments}); return fid; },
   hide_marks: async (vid, hidden) => { calls.push(["hide_marks", vid, hidden]); S.viewers.forEach(v => v.hidden = hidden); },
 }};
 setTimeout(() => window.dispatchEvent(new Event("pywebviewready")), 50);
