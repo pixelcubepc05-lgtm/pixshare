@@ -68,7 +68,7 @@ class Backend:
         self.loop = None
         self.error = None
         self.on_request = lambda: None  # the window sets this to pop itself to the front
-        self.hotkey = False  # True once Ctrl+Shift+H is ours
+        self.hotkey = False  # True once Ctrl+Alt+Shift+H is ours
 
     # ---------- start ----------
     def start(self):
@@ -484,11 +484,11 @@ def composite(layers):
 
 
 def listen_hotkey(backend):
-    """Ctrl+Shift+H hides/shows the screen, even when PixShare is minimized. Skipped if another app owns it."""
+    """Ctrl+Alt+Shift+H hides/shows the screen (not Ctrl+Shift+H: Figma, Photoshop and VS Code use that), even when PixShare is minimized. Skipped if another app owns it."""
     from ctypes import wintypes
     u = ctypes.WinDLL("user32", use_last_error=True)
-    MOD_CONTROL, MOD_SHIFT, MOD_NOREPEAT, WM_HOTKEY = 0x2, 0x4, 0x4000, 0x312
-    if not u.RegisterHotKey(None, 1, MOD_CONTROL | MOD_SHIFT | MOD_NOREPEAT, ord("H")):
+    MOD_ALT, MOD_CONTROL, MOD_SHIFT, MOD_NOREPEAT, WM_HOTKEY = 0x1, 0x2, 0x4, 0x4000, 0x312
+    if not u.RegisterHotKey(None, 1, MOD_ALT | MOD_CONTROL | MOD_SHIFT | MOD_NOREPEAT, ord("H")):
         return
     backend.hotkey = True
     msg = wintypes.MSG()

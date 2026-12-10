@@ -107,7 +107,7 @@ Call it about every **700 ms** (polling). Returns:
 | `open_review(fid)` | "Show in folder" | opens Explorer with the file selected |
 | `save_review(fid)` | "Save as…" | opens a Save dialog and copies the picture; returns the new path, or `null` if cancelled |
 | `hide_marks(vid, hidden)` | Hide / Show in "Watching you" | – (the viewer is told on their next mark) |
-| `set_hidden(hidden)` | Hide my screen / Show my screen (red bar) | the new state. While hidden, viewers get a heavy blur and silence (made on this PC, so the real picture never leaves it) and `/snapshot` is refused. **Ctrl+Shift+H** does the same from anywhere (`state.hotkey` is true when PixShare got that shortcut) |
+| `set_hidden(hidden)` | Hide my screen / Show my screen (red bar) | the new state. While hidden, viewers get a heavy blur and silence (made on this PC, so the real picture never leaves it) and `/snapshot` is refused. **Ctrl+Alt+Shift+H** does the same (not Ctrl+Shift+H, which Figma, Photoshop and VS Code use) from anywhere (`state.hotkey` is true when PixShare got that shortcut) |
 | `save_picture(vid)` | Save picture in "Watching you" | the review's fid (it opens like a sent picture, titled "Your screen with X's marks", `mine: true`), or `null` |
 
 - The API is ready only after the `pywebviewready` event: `window.addEventListener("pywebviewready", () => { api = window.pywebview.api; ... })`.

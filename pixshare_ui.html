@@ -411,7 +411,7 @@ function renderViewers() {
   $("liveBanner").classList.toggle("private", !!state.hidden);
   $("hideBtn").textContent = state.hidden ? "Show my screen" : "Hide my screen";
   $("hideBtn").title = (state.hidden ? "Let viewers see your screen again" : "Blur your screen for viewers while you do something private")
-    + (state.hotkey ? " (Ctrl+Shift+H)" : "");
+    + (state.hotkey ? " (Ctrl+Alt+Shift+H)" : "");
   $("ring").classList.toggle("live", v.length > 0);
   $("ringIcon").innerHTML = v.length ? ICON.view : ICON.shield;
   $("statusTitle").textContent = v.length ? (v.length === 1 ? "1 person watching" : `${v.length} people watching`) : "Your screen is private";
