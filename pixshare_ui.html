@@ -42,7 +42,11 @@ body, .side, .search, .me, .card, .pc, .empty, .modal { transition: background-c
 /* Sidebar */
 .side { background: var(--panel); display: flex; flex-direction: column; padding: 22px 16px; border-right: 1px solid var(--line); }
 .logo { display: flex; align-items: center; gap: 10px; font-size: 20px; font-weight: 600; padding: 0 8px 26px; }
-.logo-mark { width: 36px; height: 36px; border-radius: 11px; background: var(--brand); display: grid; place-items: center; color: #fff; box-shadow: 0 6px 16px rgba(124,92,255,.35); }
+.logo-mark { position: relative; width: 36px; height: 36px; border-radius: 11px; background: var(--brand); display: grid; place-items: center; color: #fff; box-shadow: 0 6px 16px rgba(124,92,255,.35); }
+.logo-mark.has-update::after { content: ""; position: absolute; top: -3px; right: -3px; width: 12px; height: 12px; border-radius: 50%; background: var(--bad); border: 2px solid var(--panel); }
+.vpill { display: inline-block; margin-left: 6px; font-size: 11px; font-weight: 600; padding: 1px 8px; border-radius: 99px; cursor: pointer; }
+.vpill.new { background: var(--bad); color: #fff; }
+.vpill.done { background: var(--ok-bg); color: var(--ok); cursor: default; }
 .nav-label { font-size: 11px; letter-spacing: .08em; text-transform: uppercase; color: var(--muted); padding: 0 10px 8px; }
 .nav a { display: flex; align-items: center; gap: 12px; padding: 10px 12px; border-radius: 12px; color: var(--body); text-decoration: none; font-weight: 500; margin-bottom: 2px; }
 .nav a:hover { background: var(--soft); color: var(--text); }
@@ -74,8 +78,11 @@ body, .side, .search, .me, .card, .pc, .empty, .modal { transition: background-c
 .updatebar { display: none; align-items: center; gap: 12px; background: var(--tint); color: var(--text); padding: 12px 18px; border-radius: 16px; margin-bottom: 16px; font-weight: 600; }
 .updatebar.on { display: flex; }
 .updatebar .sub { font-weight: 400; color: var(--muted); font-size: 13px; }
-.updatebar button { margin-left: auto; background: var(--brand); color: #fff; padding: 7px 16px; border-radius: 99px; font-weight: 600; }
+.updatebar button { margin-left: auto; white-space: nowrap; flex-shrink: 0; background: var(--brand); color: #fff; padding: 7px 16px; border-radius: 99px; font-weight: 600; }
 .updatebar button:disabled { opacity: .6; cursor: default; }
+.updatebar.done { background: var(--ok-bg); }
+.updatebar.done .tick { color: var(--ok); }
+.updatebar.done button { background: transparent; color: var(--ok); border: 1px solid var(--ok); }
 .error { display: none; background: var(--bad-bg); color: var(--bad); border: 1px solid var(--bad-line); padding: 12px 16px; border-radius: 14px; margin-bottom: 16px; font-weight: 500; }
 .error.on { display: block; }
 
@@ -233,7 +240,7 @@ body, .side, .search, .me, .card, .pc, .empty, .modal { transition: background-c
       <a href="#link" title="Your screen link"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M10 13a5 5 0 0 0 7.5.5l3-3a5 5 0 0 0-7-7l-1.7 1.7"/><path d="M14 11a5 5 0 0 0-7.5-.5l-3 3a5 5 0 0 0 7 7l1.7-1.7"/></svg><span>Your link</span></a>
       <a href="#help" title="How it works"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><path d="M9.1 9a3 3 0 0 1 5.8 1c0 2-3 3-3 3M12 17h.01"/></svg><span>How it works</span></a>
     </nav>
-    <div class="side-foot"><b>Office network</b><span id="meCard">This PC: …</span><br><span id="verCard"></span></div>
+    <div class="side-foot"><b>Office network</b><span id="meCard">This PC: …</span><br><span id="verCard"></span><span class="vpill" id="verPill" hidden></span></div>
   </aside>
 
   <main class="main">
@@ -249,6 +256,7 @@ body, .side, .search, .me, .card, .pc, .empty, .modal { transition: background-c
 
     <div class="livebar" id="liveBanner" role="alert"><span class="pulse"></span><span id="liveText"></span><button onclick="document.getElementById('watching').scrollIntoView({behavior:'smooth'})">See who</button></div>
     <div class="updatebar" id="updateBar" role="status"><span id="updateText"></span><span class="sub" id="updateSub"></span><button id="updateBtn">Install</button></div>
+    <div class="updatebar done" id="updatedBar" role="status"><span class="tick">&#10003;</span><span id="updatedText"></span><span class="sub">You're on the newest PixShare.</span><button id="updatedOk">Got it</button></div>
     <div class="error" id="error" role="alert"></div>
 
     <section class="hero" id="link">
@@ -479,6 +487,14 @@ function render() {
   $("verCard").textContent = state.version === "dev" ? "PixShare (from source)" : `PixShare v${state.version}`;
   const up = state.update;
   $("updateBar").classList.toggle("on", !!up);
+  document.querySelector(".logo-mark").classList.toggle("has-update", !!up);
+  const pill = $("verPill");
+  pill.hidden = !up && !state.updated;
+  pill.className = "vpill " + (up ? "new" : "done");
+  pill.textContent = up ? "Update" : "Updated";
+  pill.title = up ? `v${up.version} is ready to install` : "";
+  $("updatedBar").classList.toggle("on", !!state.updated && !up && !updatedSeen);
+  $("updatedText").textContent = `PixShare was updated to v${state.version}`;
   if (up) {
     const busy = up.status === "downloading";
     $("updateText").textContent = `Update available: v${up.version}`;
@@ -512,6 +528,9 @@ document.addEventListener("click", async e => {
   if (b.dataset.hide) { const hide = b.dataset.hidden !== "1"; api.hide_marks(b.dataset.hide, hide); toast(hide ? "Their marks are hidden" : "Their marks are back"); }
 });
 $("copyMine").onclick = async () => { if (!api) return; await api.copy_my_link(); toast("Link copied. Paste it in WhatsApp or Teams."); };
+let updatedSeen = false;
+$("updatedOk").onclick = () => { updatedSeen = true; $("updatedBar").classList.remove("on"); };
+$("verPill").onclick = () => { if (state.update) $("updateBar").scrollIntoView({behavior: "smooth"}); };
 $("updateBtn").onclick = () => { if (api) { api.install_update(); $("updateBtn").disabled = true; } };
 $("allow").onclick = () => answer(true);
 $("deny").onclick = () => answer(false);

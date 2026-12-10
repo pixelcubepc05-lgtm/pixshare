@@ -47,11 +47,14 @@ class Updater:
         self.enabled = bool(getattr(sys, "frozen", False)) and version_tuple(VERSION) is not None
         self.latest = None   # {"version", "exe", "sha"} when a newer release exists
         self.status = None   # None, "downloading", or a message when it failed
+        self.updated = False  # True on the first start after an update
         if self.enabled:
-            try:
-                self.exe.with_name("PixShare.old.exe").unlink(missing_ok=True)  # left over from the last update
-            except OSError:
-                pass  # the old copy is still closing: removed next start
+            for old in self.exe.parent.glob("PixShare.old*.exe"):  # only an update leaves these behind
+                self.updated = True
+                try:
+                    old.unlink()
+                except OSError:
+                    pass  # the old copy is still closing: removed next start
             threading.Thread(target=self._check_loop, daemon=True).start()
 
     def _check_loop(self):
@@ -72,7 +75,8 @@ class Updater:
         return {"version": tag.lstrip("v"), "exe": assets["PixShare.exe"], "sha": assets["PixShare.exe.sha256"]}
 
     def state(self):
-        return {"version": VERSION, "update": self.latest and {"version": self.latest["version"], "status": self.status}}
+        return {"version": VERSION, "updated": self.updated,
+                "update": self.latest and {"version": self.latest["version"], "status": self.status}}
 
     def install(self, on_done):
         """Download, verify, swap the exe, start the new one, then call on_done() to close this one."""

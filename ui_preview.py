@@ -1,11 +1,12 @@
-"""Shows pixshare_ui.html at http://127.0.0.1:47890/ with fake data (no backend). Add #req, #view, #view-marks, #rv, #update or #empty (with ?x before it) for other states."""
+"""Shows pixshare_ui.html at http://127.0.0.1:47890/ with fake data (no backend). Add #req, #view, #view-marks, #rv, #update, #updated or #empty (with ?x before it) for other states."""
 import http.server
 from pathlib import Path
 
 UI = Path(__file__).with_name("pixshare_ui.html")
 MOCK = """<script>
-const S = {me: {name: "Lead PC", ip: "192.168.1.17", port: 47800}, error: null, version: "1.0.0",
-  update: location.hash.includes("update") ? {version: "1.0.1", status: null} : null,
+const S = {me: {name: "Lead PC", ip: "192.168.1.17", port: 47800}, error: null, version: location.hash.includes("updated") ? "1.0.1" : "1.0.0",
+  updated: location.hash.includes("updated"),
+  update: /update(?!d)/.test(location.hash) ? {version: "1.0.1", status: null} : null,
   peers: [{id: "a", name: "Nimal Design", ip: "192.168.1.21", port: 47800}, {id: "b", name: "Kasun Perera", ip: "192.168.1.22", port: 47800},
           {id: "c", name: "Ama 3D", ip: "192.168.1.30", port: 47800}, {id: "d", name: "Motion Room PC", ip: "192.168.1.41", port: 47800}],
   requests: location.hash.includes("req") ? [{rid: "r1", name: "Kasun Perera", ip: "192.168.1.22", left: 24}] : [],
