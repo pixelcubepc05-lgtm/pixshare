@@ -44,3 +44,21 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: gh release create "$GITHUB_REF_NAME" dist/PixShare.exe dist/PixShare.exe.sha256 dist/PixShare-Setup.exe --title "PixShare $GITHUB_REF_NAME" --generate-notes
+  # The Mac app is built after the Windows release exists and added to it, so a Mac problem never holds up Windows.
+  mac:
+    needs: build
+    uses: ./.github/workflows/mac.yml
+    with:
+      version: ${{ github.ref_name }}
+  publish-mac:
+    needs: mac
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: PixShare-mac-*
+          merge-multiple: true
+      - name: Add the .dmg files to the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release upload "$GITHUB_REF_NAME" PixShare-mac-*.dmg -R "$GITHUB_REPOSITORY"

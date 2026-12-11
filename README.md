@@ -242,3 +242,20 @@ When an update is waiting, the PixShare logo gets a red dot and the version in t
 **On each PC:** within 6 hours (or at the next start), PixShare shows **Update available → Install**. It downloads over HTTPS, refuses the file unless its SHA-256 matches, swaps the exe (the old one is kept as `PixShare.old.exe` until the next start) and restarts. Running from source (`python pixshare.py`) never updates itself.
 
 Keep 2FA on the GitHub account: whoever can push a tag here can update every PC.
+
+## Mac version
+
+Every release also has **`PixShare-mac-arm64.dmg`** (Apple Silicon: M1 and later) and **`PixShare-mac-x86_64.dmg`** (Intel Macs), built and tested on GitHub's Macs (`.github/workflows/mac.yml`, `mac_build/`). Push to the `mac` branch to build and test Mac changes without making a release.
+
+**Installing on a Mac:** open the .dmg and drag PixShare into Applications. The app isn't signed with an Apple Developer account, so the first time macOS blocks it:
+- macOS 15 and later: **System Settings > Privacy & Security**, scroll down, **Open Anyway**.
+- Older macOS: right-click PixShare > **Open** > **Open**.
+
+Then allow, once each: **Local Network** (to find the other PCs), incoming connections in the firewall prompt, and **Screen Recording** the first time someone views the Mac (System Settings > Privacy & Security > Screen Recording, then quit and reopen PixShare). Until Screen Recording is allowed, PixShare shows a red message, because viewers would only see the desktop picture.
+
+**Differences from Windows:**
+- **No sound** is shared from a Mac (macOS doesn't let apps record what the speakers play).
+- The hide shortcut is **Ctrl+Option+Shift+H** (`mac.py`, a Carbon hot key: no Accessibility permission needed).
+- "View screen" opens the other PC in the default browser instead of a PixShare window.
+- **Updates:** the red Update mark works, but the button says **Download**: it downloads the new .dmg, and you drag it into Applications. Because the app is unsigned, macOS may ask for Screen Recording again after an update.
+- Capture uses `mss` at the display's normal (non-Retina) size; the marks layer and PixShare's own window are kept out of capture with `NSWindowSharingNone`.

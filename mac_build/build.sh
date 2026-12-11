@@ -3,6 +3,7 @@
 #   bash mac_build/build.sh [version]     (run from the repo folder; version e.g. 1.0.3, default "dev")
 set -euo pipefail
 VERSION="${1:-dev}"
+VERSION="${VERSION#v}"  # release tags look like v1.0.3
 ARCH=$(uname -m)  # arm64 (Apple Silicon) or x86_64 (Intel)
 
 if [ "$VERSION" != "dev" ]; then
