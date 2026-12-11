@@ -24,8 +24,14 @@ from aiohttp import web
 from aiortc import RTCConfiguration, RTCPeerConnection, RTCRtpSender, RTCSessionDescription
 
 import screen_share_rtc as rtc  # capture + WebRTC tracks (Screen, Sound, ScreenTrack, SoundTrack)
-from overlay import Overlay, premultiplied_bgra
 from updater import Updater
+
+MAC = sys.platform == "darwin"
+if MAC:
+    import mac
+    from mac import Overlay
+else:
+    from overlay import Overlay
 
 APP_PORT = 47800        # TCP: viewer page and offers
 DISCOVERY_PORT = 47801  # UDP broadcast: "I'm online"
@@ -34,9 +40,12 @@ HEIGHTS = (2160, 1440, 1080, 720, 540, 360)  # quality choices in the viewer
 FPS_CHOICES = (60, 30, 24, 15, 10)
 MAX_MARKS_BYTES = 8 * 1024 * 1024  # a see-through picture of a viewer's marks
 PNG_MAGIC = b"\x89PNG\r\n\x1a\n"
+MAC_NO_CAPTURE = ("Viewers only see your desktop picture. Allow PixShare in System Settings > Privacy & Security > "
+                  "Screen Recording, then quit and reopen PixShare.")
 PEER_TIMEOUT = 6        # a PC that stops announcing disappears from the list
 HERE = Path(getattr(sys, "_MEIPASS", Path(__file__).parent))  # files bundled into the exe live in _MEIPASS
-SETTINGS = Path(os.environ.get("APPDATA", Path.home())) / "PixShare" / "settings.json"
+SETTINGS = (Path.home() / "Library" / "Application Support" if MAC else Path(os.environ.get("APPDATA", Path.home()))) \
+    / "PixShare" / "settings.json"
 
 
 def load_name():
@@ -68,7 +77,7 @@ class Backend:
         self.loop = None
         self.error = None
         self.on_request = lambda: None  # the window sets this to pop itself to the front
-        self.hotkey = False  # True once Ctrl+Alt+Shift+H is ours
+        self.hotkey = ""  # the hide shortcut's name, once it is ours
 
     # ---------- start ----------
     def start(self):
@@ -161,6 +170,8 @@ class Backend:
             return web.json_response({"error": reason}, status=403)
 
         if rtc.screen is None:  # capture starts with the first viewer ever, never before
+            if MAC:
+                mac.can_capture()  # asks for Screen Recording the first time
             rtc.screen, rtc.sound = rtc.Screen(), rtc.Sound()
         pc = RTCPeerConnection(RTCConfiguration(iceServers=[]))  # LAN only: no outside STUN servers
         vid = secrets.token_hex(8)  # also the viewer's secret for /bye
@@ -319,7 +330,7 @@ class Backend:
         return {
             "me": {"name": self.name, "ip": rtc.lan_ip(), "port": self.port},
             "hidden": rtc.hidden, "hotkey": self.hotkey,
-            "error": self.error,
+            "error": self.error or (MAC_NO_CAPTURE if MAC and rtc.screen and not mac.can_capture() else None),
             "peers": sorted(({k: p[k] for k in ("id", "name", "ip", "port")} for p in peers),
                             key=lambda p: p["name"].lower()),
             "requests": [{"rid": r["rid"], "name": r["name"], "ip": r["ip"],
@@ -369,6 +380,10 @@ class Api:
         url, p = self._peer_url(peer_id), self._b.peers.get(peer_id)
         if not url:
             return False
+        if MAC:  # the browser is the Mac viewer that is known to work (WebRTC, http on the LAN)
+            import webbrowser
+            webbrowser.open(f"{url}?name={quote(self._b.name)}")
+            return True
         webview.create_window(f"{p['name']} · PixShare", f"{url}?name={quote(self._b.name)}", width=1280, height=760,
                               min_size=(640, 400), background_color=window_bg())
         return True
@@ -401,7 +416,9 @@ class Api:
 
     def open_review(self, fid=None):
         r = self._review(fid)
-        if r:
+        if MAC:
+            subprocess.run(["open", "-R", str(r["path"])] if r else ["open", str(review_folder())], check=False)
+        elif r:
             subprocess.run(["explorer", "/select,", str(r["path"])], check=False)
         else:
             os.startfile(review_folder())
@@ -429,6 +446,8 @@ class Api:
 
 def screen_size():
     # shortcut: assumes the captured monitor is the primary one (dxcam's default); fine for one-monitor desks.
+    if MAC:
+        return mac.screen_size()
     u = ctypes.windll.user32
     return u.GetSystemMetrics(0), u.GetSystemMetrics(1)
 
@@ -483,6 +502,13 @@ def composite(layers):
     return out
 
 
+def premultiplied_bgra(rgba):
+    """Browser PNGs have straight alpha; the marks layer is premultiplied BGRA."""
+    a = rgba[..., 3:4].astype(np.uint16)
+    bgr = (rgba[..., 2::-1].astype(np.uint16) * a // 255).astype(np.uint8)
+    return np.ascontiguousarray(np.concatenate([bgr, rgba[..., 3:4]], axis=2))
+
+
 def listen_hotkey(backend):
     """Ctrl+Alt+Shift+H hides/shows the screen (not Ctrl+Shift+H: Figma, Photoshop and VS Code use that), even when PixShare is minimized. Skipped if another app owns it."""
     from ctypes import wintypes
@@ -490,7 +516,7 @@ def listen_hotkey(backend):
     MOD_ALT, MOD_CONTROL, MOD_SHIFT, MOD_NOREPEAT, WM_HOTKEY = 0x1, 0x2, 0x4, 0x4000, 0x312
     if not u.RegisterHotKey(None, 1, MOD_ALT | MOD_CONTROL | MOD_SHIFT | MOD_NOREPEAT, ord("H")):
         return
-    backend.hotkey = True
+    backend.hotkey = "Ctrl+Alt+Shift+H"
     msg = wintypes.MSG()
     while u.GetMessageW(ctypes.byref(msg), None, 0, 0) > 0:
         if msg.message == WM_HOTKEY:
@@ -498,10 +524,30 @@ def listen_hotkey(backend):
             u.MessageBeep(0x40 if rtc.hidden else 0)  # a sound, since the window may be out of sight
 
 
+def mac_hotkey(backend):
+    """Ctrl+Option+Shift+H on a Mac: registered on the main thread once the window is up."""
+    from PyObjCTools import AppHelper
+
+    def press():
+        backend.set_hidden(not rtc.hidden)
+        mac.beep()
+
+    def register():
+        try:
+            if mac.register_hotkey(press):
+                backend.hotkey = mac.HOTKEY_LABEL
+        except Exception:
+            pass
+    AppHelper.callAfter(register)
+
+
 def keep_out_of_capture(window):
     """Viewers and saved pictures never show PixShare's own window (Windows 10 2004+; older ones just show it)."""
-    from overlay import WDA_EXCLUDEFROMCAPTURE, user32
     try:
+        if MAC:
+            mac.keep_out_of_capture(window.native)
+            return
+        from overlay import WDA_EXCLUDEFROMCAPTURE, user32
         user32.SetWindowDisplayAffinity(window.native.Handle.ToInt64(), WDA_EXCLUDEFROMCAPTURE)
     except Exception:
         pass
@@ -509,6 +555,9 @@ def keep_out_of_capture(window):
 
 def window_bg():
     # Match the page's first paint to the Windows theme, so a light window doesn't flash dark on open.
+    if MAC:
+        dark = subprocess.run(["defaults", "read", "-g", "AppleInterfaceStyle"], capture_output=True, text=True).stdout
+        return "#0f0e17" if "Dark" in dark else "#f3f2fa"
     try:
         import winreg
         with winreg.OpenKey(winreg.HKEY_CURRENT_USER, r"Software\Microsoft\Windows\CurrentVersion\Themes\Personalize") as k:
@@ -519,13 +568,14 @@ def window_bg():
 
 
 def copy(text):
+    if MAC:
+        subprocess.run(["pbcopy"], input=text.encode(), check=False)
+        return
     # clip.exe: no extra dependency; CREATE_NO_WINDOW so no console flashes
     subprocess.run(["clip"], input=text.encode(), creationflags=0x08000000, check=False)
 
 
 def bring_to_front(window):
-    import winsound
-
     try:
         window.restore()
         window.show()
@@ -533,7 +583,11 @@ def bring_to_front(window):
         threading.Timer(1.5, lambda: setattr(window, "on_top", False)).start()
     except Exception:
         pass  # window closing
-    winsound.MessageBeep(winsound.MB_ICONASTERISK)
+    if MAC:
+        mac.beep()
+    else:
+        import winsound
+        winsound.MessageBeep(winsound.MB_ICONASTERISK)
 
 
 def main():
@@ -548,6 +602,9 @@ def main():
         ctypes.windll.shcore.SetProcessDpiAwareness(1)
     except Exception:
         pass
+    if MAC:  # Python on a Mac doesn't use the system certificates: give the updater certifi's
+        import certifi
+        os.environ.setdefault("SSL_CERT_FILE", certifi.where())
     backend = Backend(args.port, args.name)
     backend.start()
     api = Api(backend)
@@ -557,7 +614,10 @@ def main():
     api._updater = Updater()  # checks GitHub for a newer release (built exe only)
     backend.on_request = lambda: bring_to_front(window)
     window.events.shown += lambda: keep_out_of_capture(window)
-    threading.Thread(target=listen_hotkey, args=(backend,), daemon=True).start()
+    if MAC:
+        window.events.shown += lambda: mac_hotkey(backend)
+    else:
+        threading.Thread(target=listen_hotkey, args=(backend,), daemon=True).start()
     # Not private: keeps the UI's saved choices (theme, viewer quality/fps) between runs.
     webview.start(private_mode=False, storage_path=str(SETTINGS.parent / "webview"))
     os._exit(0)  # window closed: end now, even if a capture/audio thread is still busy (frees the port for an update)

@@ -72,6 +72,10 @@ class Screen:
         self.fps = FPS  # capture rate: PixShare raises it to the fastest viewer's choice
         self.backend = "dxcam"
         self.cam = None
+        if sys.platform == "darwin":  # mss: the main display at its normal (non-Retina) size, as BGRA
+            self.backend = "mss"
+            threading.Thread(target=self.loop, daemon=True).start()
+            return
         try:
             import dxcam  # DXGI capture: fast, main monitor only
 
@@ -93,13 +97,22 @@ class Screen:
                 active.wait()
             start = time.perf_counter()
             try:
-                if self.cam:
+                if self.backend == "mss":
+                    if not hasattr(self, "sct"):
+                        import mss
+                        self.sct = mss.mss()  # made in this thread: mss isn't shared between threads
+                    self.latest = (np.ascontiguousarray(np.asarray(self.sct.grab(self.sct.monitors[1]))), "bgra")
+                elif self.cam:
                     frame = self.cam.grab()  # None when nothing changed on screen: keep the last frame
                     if frame is not None:
                         self.latest = (frame, "bgra")
                 else:
                     self.latest = (np.asarray(ImageGrab.grab(all_screens=True).convert("RGB")), "rgb24")
             except Exception as e:  # DXGI loses access on UAC prompts, lock screen, display changes
+                if self.backend == "mss":
+                    print(f"Capture error ({e}); trying again.")
+                    time.sleep(1)
+                    continue
                 print(f"Capture error ({e}); switching to slower capture.")
                 self.cam, self.backend = None, "ImageGrab"
             time.sleep(max(0, 1 / self.fps - (time.perf_counter() - start)))

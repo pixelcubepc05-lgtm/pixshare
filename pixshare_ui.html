@@ -411,7 +411,7 @@ function renderViewers() {
   $("liveBanner").classList.toggle("private", !!state.hidden);
   $("hideBtn").textContent = state.hidden ? "Show my screen" : "Hide my screen";
   $("hideBtn").title = (state.hidden ? "Let viewers see your screen again" : "Blur your screen for viewers while you do something private")
-    + (state.hotkey ? " (Ctrl+Alt+Shift+H)" : "");
+    + (state.hotkey ? ` (${state.hotkey})` : "");
   $("ring").classList.toggle("live", v.length > 0);
   $("ringIcon").innerHTML = v.length ? ICON.view : ICON.shield;
   $("statusTitle").textContent = v.length ? (v.length === 1 ? "1 person watching" : `${v.length} people watching`) : "Your screen is private";
@@ -513,9 +513,10 @@ function render() {
   if (up) {
     const busy = up.status === "downloading";
     $("updateText").textContent = `Update available: v${up.version}`;
-    $("updateSub").textContent = busy ? "Downloading… PixShare will restart by itself." : (up.status || "Anyone viewing your screen will be disconnected.");
+    $("updateSub").textContent = busy ? "Downloading… PixShare will restart by itself." : up.manual
+      ? "Download it, quit PixShare, then drag the new one into Applications." : (up.status || "Anyone viewing your screen will be disconnected.");
     $("updateBtn").disabled = busy;
-    $("updateBtn").textContent = up.status && !busy ? "Try again" : "Install";
+    $("updateBtn").textContent = up.manual ? "Download" : up.status && !busy ? "Try again" : "Install";
   }
   $("myLink").textContent = `http://${state.me.ip}:${state.me.port}/view`;
   $("error").classList.toggle("on", !!state.error);
@@ -548,7 +549,7 @@ let updatedSeen = false;
 $("updatedOk").onclick = () => { updatedSeen = true; $("updatedBar").classList.remove("on"); };
 $("verPill").onclick = () => { if (state.update) $("updateBar").scrollIntoView({behavior: "smooth"}); };
 $("hideBtn").onclick = async () => { if (!api) return; state.hidden = await api.set_hidden(!state.hidden); render(); toast(state.hidden ? "Hidden. Viewers see a blur." : "Viewers can see your screen again"); };
-$("updateBtn").onclick = () => { if (api) { api.install_update(); $("updateBtn").disabled = true; } };
+$("updateBtn").onclick = () => { if (!api) return; api.install_update(); if (!state.update.manual) $("updateBtn").disabled = true; };
 $("allow").onclick = () => answer(true);
 $("deny").onclick = () => answer(false);
 document.addEventListener("keydown", e => {

@@ -79,13 +79,6 @@ kernel32.GetModuleHandleW.argtypes = [wintypes.LPCWSTR]
 kernel32.GetModuleHandleW.restype = wintypes.HMODULE
 
 
-def premultiplied_bgra(rgba):
-    """Browser PNGs have straight alpha; UpdateLayeredWindow wants premultiplied BGRA."""
-    a = rgba[..., 3:4].astype(np.uint16)
-    bgr = (rgba[..., 2::-1].astype(np.uint16) * a // 255).astype(np.uint8)
-    return np.ascontiguousarray(np.concatenate([bgr, rgba[..., 3:4]], axis=2))
-
-
 class Overlay:
     def __init__(self, width, height):
         self.size = (width, height)  # must match the captured monitor exactly, so marks land where they were drawn

@@ -5,7 +5,7 @@ from pathlib import Path
 UI = Path(__file__).with_name("pixshare_ui.html")
 MOCK = """<script>
 const S = {me: {name: "Lead PC", ip: "192.168.1.17", port: 47800}, error: null, version: location.hash.includes("updated") ? "1.0.1" : "1.0.0",
-  updated: location.hash.includes("updated"), hidden: location.hash.includes("hidden"), hotkey: true,
+  updated: location.hash.includes("updated"), hidden: location.hash.includes("hidden"), hotkey: "Ctrl+Alt+Shift+H",
   update: /update(?!d)/.test(location.hash) ? {version: "1.0.1", status: null} : null,
   peers: [{id: "a", name: "Nimal Design", ip: "192.168.1.21", port: 47800}, {id: "b", name: "Kasun Perera", ip: "192.168.1.22", port: 47800},
           {id: "c", name: "Ama 3D", ip: "192.168.1.30", port: 47800}, {id: "d", name: "Motion Room PC", ip: "192.168.1.41", port: 47800}],

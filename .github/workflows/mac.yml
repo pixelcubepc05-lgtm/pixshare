@@ -1,0 +1,55 @@
+# Builds and tests the Mac app on GitHub's Macs. Push to the "mac" branch (or run it by hand) to try Mac changes
+# without making a release; release.yml uses the same build for real releases.
+name: Mac build
+on:
+  push:
+    branches: [mac]
+  workflow_dispatch:
+  workflow_call:
+    inputs:
+      version:
+        type: string
+        default: dev
+jobs:
+  mac:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: macos-latest       # Apple Silicon (M1-M4)
+          - runner: macos-15-intel     # Intel Macs
+    runs-on: ${{ matrix.runner }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.14"
+      - name: Install
+        run: |
+          python -m pip install -r requirements.txt
+          # cryptography (for aiortc) must be the ready-made wheel with its own OpenSSL; a compiled one crashes the app
+          python -m pip install --quiet --force-reinstall --no-deps --only-binary=:all: cryptography
+      - name: Test the Mac pieces (from source)
+        run: python mac_build/test_mac.py
+      - name: Build PixShare.app and the .dmg
+        run: bash mac_build/build.sh "${{ inputs.version || 'dev' }}"
+      - name: Test the built app (it starts and serves the viewer page)
+        run: |
+          dist/PixShare.app/Contents/MacOS/PixShare --port 47812 --name CI > app.log 2>&1 &
+          for i in $(seq 1 60); do curl -s -o /dev/null http://127.0.0.1:47812/view && break; sleep 1; done
+          code=$(curl -s -o /dev/null -w "%{http_code}" http://127.0.0.1:47812/view); echo "/view: $code"
+          deny=$(curl -s -o /dev/null -w "%{http_code}" "http://127.0.0.1:47812/status?vid=x"); echo "/status stranger: $deny"
+          pkill -f "PixShare.app/Contents/MacOS/PixShare" || true
+          cat app.log
+          [ "$code" = 200 ] && [ "$deny" = 403 ]
+      - name: Test the .dmg (open it and run the app from it)
+        run: |
+          DMG=$(ls dist/PixShare-mac-*.dmg)
+          MNT=$(hdiutil attach "$DMG" -nobrowse -readonly | tail -1 | cut -f3)
+          codesign --verify --deep --strict "$MNT/PixShare.app" && echo "signature: valid"
+          ls -la "$MNT"
+          hdiutil detach "$MNT"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: PixShare-mac-${{ matrix.runner }}
+          path: dist/PixShare-mac-*.dmg
