@@ -5,7 +5,7 @@ from pathlib import Path
 UI = Path(__file__).with_name("pixshare_ui.html")
 MOCK = """<script>
 const S = {me: {name: "Lead PC", ip: "192.168.1.17", port: 47800}, error: null, version: location.hash.includes("updated") ? "1.0.1" : "1.0.0",
-  updated: location.hash.includes("updated"), hidden: location.hash.includes("hidden"), hotkey: "Ctrl+Alt+Shift+H", controller: location.hash.includes("control") ? "Kasun Perera" : null,
+  updated: location.hash.includes("updated"), hidden: location.hash.includes("hidden"), hotkey: "Ctrl+Alt+Shift+H", controller: location.hash.includes("control") ? "Kasun Perera" : null, firewall: location.hash.includes("fw") ? {rules: !location.hash.includes("norules"), public: location.hash.includes("public")} : null,
   update: /update(?!d)/.test(location.hash) ? {version: "1.0.1", status: null} : null,
   peers: [{id: "a", name: "Nimal Design", ip: "192.168.1.21", port: 47800}, {id: "b", name: "Kasun Perera", ip: "192.168.1.22", port: 47800},
           {id: "c", name: "Ama 3D", ip: "192.168.1.30", port: 47800}, {id: "d", name: "Motion Room PC", ip: "192.168.1.41", port: 47800}],
@@ -30,6 +30,7 @@ window.pywebview = {api: {
   open_review: async fid => { calls.push(["open_review", fid]); },
   save_review: async fid => { calls.push(["save_review", fid]); return "C:/x.png"; },
   install_update: async () => { calls.push(["install_update"]); S.update.status = "downloading"; },
+  fix_firewall: async () => { calls.push(["fix_firewall"]); S.firewall = {rules: true, public: false}; return true; },
   stop_control: async () => { calls.push(["stop_control"]); S.controller = null; },
   set_hidden: async h => { calls.push(["set_hidden", h]); S.hidden = h; return h; },
   save_picture: async vid => { calls.push(["save_picture", vid]); const fid = "p" + Date.now();

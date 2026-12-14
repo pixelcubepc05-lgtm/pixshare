@@ -8,6 +8,7 @@ import asyncio
 import base64
 import ctypes
 import io
+import ipaddress
 import json
 import os
 import secrets
@@ -37,6 +38,8 @@ else:
 APP_PORT = 47800        # TCP: viewer page and offers
 DISCOVERY_PORT = 47801  # UDP broadcast: "I'm online"
 ASK_SECONDS = 30        # a request nobody answers is declined
+COOLDOWN = 30           # after a Deny or no answer, that address waits this long before asking again
+MAX_WAITING = 5         # requests on screen at once (a flood of them can't bury the owner)
 HEIGHTS = (2160, 1440, 1080, 720, 540, 360)  # quality choices in the viewer
 FPS_CHOICES = (60, 30, 24, 15, 10)
 MAX_MARKS_BYTES = 8 * 1024 * 1024  # a see-through picture of a viewer's marks
@@ -66,8 +69,10 @@ def clean_name(value):
 
 
 class Backend:
-    def __init__(self, port=APP_PORT, name=None):
-        self.port = port
+    def __init__(self, port=APP_PORT, name=None, host="0.0.0.0", discover=True):
+        self.port, self.host, self.discover = port, host, discover  # tests use 127.0.0.1: no firewall prompt
+        self.cooldown = {}  # ip -> time it may ask again
+        self.firewall = None  # {"rules", "public"} on the installed Windows app, checked in the background
         self.id = secrets.token_hex(4)  # tells our own beacons apart from other PCs' (two copies can share an IP)
         self.name = name or load_name()
         self.peers = {}     # id -> {id, name, ip, port, seen}
@@ -87,14 +92,15 @@ class Backend:
         ready = threading.Event()
         threading.Thread(target=self._serve, args=(ready,), daemon=True).start()
         ready.wait(15)
-        if not self.error:
+        if not self.error and self.discover:
             threading.Thread(target=self._announce, daemon=True).start()
             threading.Thread(target=self._listen, daemon=True).start()
 
     def _serve(self, ready):
         self.loop = asyncio.new_event_loop()
         asyncio.set_event_loop(self.loop)
-        app = web.Application(client_max_size=MAX_MARKS_BYTES + 64 * 1024)  # default 1 MB is too small for a 4K marks PNG
+        app = web.Application(client_max_size=MAX_MARKS_BYTES + 64 * 1024,  # default 1 MB is too small for a 4K marks PNG
+                              middlewares=[guard])
         app.router.add_get("/view", self.view_page)
         app.router.add_post("/offer", self.offer)
         app.router.add_post("/bye", self.bye)
@@ -108,7 +114,7 @@ class Backend:
         runner = web.AppRunner(app, handler_cancellation=True, access_log=None)
         try:
             self.loop.run_until_complete(runner.setup())
-            self.loop.run_until_complete(web.TCPSite(runner, "0.0.0.0", self.port).start())
+            self.loop.run_until_complete(web.TCPSite(runner, self.host, self.port).start())
         except OSError as e:
             self.error = f"Port {self.port} is busy. Is PixShare already open? ({e.strerror or e})"
             ready.set()
@@ -261,16 +267,25 @@ class Backend:
 
     async def _ask(self, name, ip, kind, vid=None):
         """Show the owner an Allow/Deny box and wait. Returns (allowed, reason)."""
+        now = time.time()
+        # one request per address at a time, a pause after No, and a cap: so nobody can flood the owner with boxes
+        # until one gets Allowed by accident
+        if (self.cooldown.get(ip, 0) > now or len(self.requests) >= MAX_WAITING
+                or any(r["ip"] == ip for r in self.requests.values())):
+            return False, "wait"
         rid = secrets.token_hex(4)
         future = self.loop.create_future()
         self.requests[rid] = {"rid": rid, "name": name, "ip": ip, "at": time.time(), "future": future, "kind": kind, "vid": vid}
         self.on_request()
         try:
-            return await asyncio.wait_for(future, ASK_SECONDS), "denied"
+            allow, reason = await asyncio.wait_for(future, ASK_SECONDS), "denied"
         except asyncio.TimeoutError:
-            return False, "timeout"
+            allow, reason = False, "timeout"
         finally:
             self.requests.pop(rid, None)
+        if not allow:
+            self.cooldown[ip] = time.time() + COOLDOWN
+        return allow, reason
 
     async def ask_control(self, request):
         vid = request.query.get("vid", "")
@@ -405,7 +420,10 @@ class Backend:
             "error": self.error or (MAC_NO_CAPTURE if MAC and rtc.screen and not mac.can_capture() else None),
             "peers": sorted(({k: p[k] for k in ("id", "name", "ip", "port")} for p in peers),
                             key=lambda p: p["name"].lower()),
+            "firewall": self.firewall,
             "requests": [{"rid": r["rid"], "name": r["name"], "ip": r["ip"], "kind": r.get("kind", "view"),
+                          # the name is typed by whoever asks; the PC name comes from that address's own beacon
+                          "pc": next((p["name"] for p in peers if p["ip"] == r["ip"]), None),
                           "left": max(0, round(ASK_SECONDS - (now - r["at"])))} for r in list(self.requests.values())],
             "viewers": [{"vid": v["vid"], "name": v["name"], "ip": v["ip"], "secs": round(now - v["since"]),
                          "marks": v.get("layer") is not None, "hidden": v.get("hidden", False),
@@ -413,6 +431,31 @@ class Backend:
             "reviews": [{"fid": r["fid"], "name": r["name"], "ip": r["ip"], "comments": r["comments"],
                          "secs": round(now - r["at"]), "file": r["path"].name, "mine": r.get("mine", False)} for r in reversed(self.reviews)],
         }
+
+
+def is_office_address(ip):
+    try:
+        a = ipaddress.ip_address(ip)
+    except ValueError:
+        return False
+    a = getattr(a, "ipv4_mapped", None) or a
+    return a.is_private or a.is_loopback or a.is_link_local
+
+
+@web.middleware
+async def guard(request, handler):
+    """Every request: only from the office network, never sent by another website, and locked-down responses."""
+    if not is_office_address(request.remote or ""):
+        raise web.HTTPForbidden(text="office network only")
+    origin = request.headers.get("Origin")
+    # a web page on some other site can make the browser POST here; PixShare's own pages come from this address
+    if request.method != "GET" and origin and origin != f"http://{request.host}":
+        raise web.HTTPForbidden(text="wrong origin")
+    resp = await handler(request)
+    resp.headers.update({"X-Content-Type-Options": "nosniff", "Referrer-Policy": "no-referrer",
+                         "Content-Security-Policy": "frame-ancestors 'none'", "X-Frame-Options": "DENY",
+                         "Cache-Control": "no-store"})
+    return resp
 
 
 class Api:
@@ -474,6 +517,14 @@ class Api:
 
     def stop_control(self):
         self._b.stop_control()
+
+    def fix_firewall(self):
+        """Windows asks for admin once, then PixShare's firewall rules are set (and a Public network made Private)."""
+        import firewall
+        b = self._b
+        ok = firewall.fix_elevated(sys.executable, b.port, private_network=bool(b.firewall and b.firewall["public"]))
+        b.firewall = firewall.state(sys.executable)
+        return ok
 
     def save_picture(self, vid):
         """Owner side: this screen + viewer vid's marks, saved like a sent picture. Returns the fid, or None."""
@@ -691,7 +742,14 @@ def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--port", type=int, default=APP_PORT)
     parser.add_argument("--name")
+    parser.add_argument("--firewall", action="store_true", help="set the Windows Firewall rules (needs admin)")
+    parser.add_argument("--private-network", action="store_true", help="with --firewall: make Public networks Private")
+    parser.add_argument("--firewall-remove", action="store_true", help="remove the firewall rules (uninstall)")
     args = parser.parse_args()
+    if args.firewall or args.firewall_remove:
+        import firewall
+        sys.exit(firewall.remove(sys.executable) if args.firewall_remove
+                 else firewall.apply(sys.executable, args.port, args.private_network))
     try:
         ctypes.windll.shcore.SetProcessDpiAwareness(1)
     except Exception:
@@ -707,6 +765,11 @@ def main():
     api._window = window
     api._updater = Updater()  # checks GitHub for a newer release (built exe only)
     backend.on_request = lambda: bring_to_front(window)
+    if getattr(sys, "frozen", False) and not MAC:  # the installed app: are its firewall rules right?
+        def check_firewall():
+            import firewall
+            backend.firewall = firewall.state(sys.executable)
+        threading.Thread(target=check_firewall, daemon=True).start()
     window.events.shown += lambda: keep_out_of_capture(window)
     if MAC:
         window.events.shown += lambda: mac_hotkey(backend)

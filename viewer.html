@@ -281,6 +281,7 @@ async function ask() {
   if (!res.ok) {
     ended = true; pc.close();
     if (data.error === "timeout") message("No answer", `${OWNER} didn't respond in time.`);
+    else if (data.error === "wait") message("Please wait a moment", `You can ask ${OWNER} again in about 30 seconds.`);
     else message("Request declined", `${OWNER} chose not to share right now.`);
     return;
   }
@@ -351,7 +352,8 @@ $("ctlBtn").onclick = async () => {
   if (res && res.ok) { setCtl("on"); toast(`You're controlling ${OWNER}'s PC`); return; }
   setCtl("off");
   toast({unsupported: `Control isn't available on ${OWNER}'s computer yet`, busy: "Someone else is controlling it right now",
-         hidden: `${OWNER} has hidden their screen`, timeout: `${OWNER} didn't answer`}[d.error] || `${OWNER} said no`);
+         hidden: `${OWNER} has hidden their screen`, timeout: `${OWNER} didn't answer`,
+         wait: "Please wait a moment before asking again"}[d.error] || `${OWNER} said no`);
 };
 const vEl = $("v");
 vEl.addEventListener("mousemove", e => {

@@ -227,6 +227,25 @@ A viewer presses **Request control**; the owner gets a second Allow box ("X want
 - **Limits:** admin windows (UAC prompts, Task Manager, apps run as administrator) ignore it, as Windows protects them; Ctrl+Alt+Del can't be sent; keys the viewer's browser keeps (Alt+Tab, the Windows key) stay on the viewer's PC; keys go by position, so both PCs should use the same keyboard layout; phones can't control. Not on Mac yet.
 - Tests: `python control.py` (no real input), and `win_test/test_control.py` with real input on GitHub's Windows only (`windows-test.yml`).
 
+## Security
+
+**Windows Firewall** (`firewall.py`). `PixShare.exe --firewall` (admin) replaces whatever Windows' "allow access?" prompt made for this exe with:
+- **Allow** TCP 47800 (the viewer page) and UDP (discovery and video; WebRTC uses random UDP ports) for this exe only, on **Private and Domain networks only**, from **office addresses only** (local subnet, 10/8, 172.16/12, 192.168/16).
+- **Block** on **Public** networks (cafes, hotels), which also stops Windows prompting there.
+
+The setup runs it once (one UAC prompt; say No and it still installs) and uninstall removes the rules. PCs that got PixShare by update, or a network marked Public, see a red bar in the window with **Fix**: one UAC prompt, and if the network is marked Public it is switched to Private (do that at the office only). Tests: `python firewall.py`, and `win_test/test_firewall.py` on GitHub's Windows only.
+
+**In the app** (`guard` middleware and `Backend._ask`):
+- Requests are accepted only from private (office) addresses, and POSTs only from PixShare's own pages (another website can't make a browser send them).
+- Pages send `X-Frame-Options: DENY`, `frame-ancestors 'none'`, `nosniff` and `no-referrer`.
+- One request per address at a time, a 30 s pause after a Deny or no answer, and at most 5 boxes waiting, so nobody can flood the owner until something is allowed by accident. Allow is never focused and ignores clicks for its first second, so typing in another app can't press it.
+- The box shows the asking PC's own name (from its discovery beacon) next to its address, because the person's name is typed by them. "Not a PixShare PC we can see" means: check before allowing.
+
+**Known limits:**
+- The handshake (`/offer`) is plain HTTP on the office network: video, sound and control are encrypted (DTLS-SRTP / SCTP), but someone on the same network who can intercept traffic could interfere with the handshake.
+- Updates are checked with a SHA-256 from the same GitHub release: that catches broken downloads, not a hacked GitHub account, so keep two-factor sign-in on the account that publishes releases.
+- The exe isn't code-signed, so SmartScreen warns on first run ("More info > Run anyway") until it's signed with a paid certificate.
+
 ## Network facts (for help text in the UI)
 - Ports: **TCP 47800** (viewer page + video), **UDP 47801** (finding PCs). Windows Firewall asks on first start: allow **Private networks**.
 - PCs are found only on the **same network/subnet** while PixShare is open. Guest WiFi or "client isolation" hides them.

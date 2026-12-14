@@ -91,6 +91,8 @@ body, .side, .search, .me, .card, .pc, .empty, .modal { transition: background-c
 .updatebar button { margin-left: auto; white-space: nowrap; flex-shrink: 0; background: var(--brand); color: #fff; padding: 7px 16px; border-radius: 99px; font-weight: 600; }
 .updatebar button:disabled { opacity: .6; cursor: default; }
 .updatebar.done { background: var(--ok-bg); }
+.updatebar.warn { background: var(--bad-bg); }
+#fwText { white-space: nowrap; }
 .updatebar.done .tick { color: var(--ok); }
 .updatebar.done button { background: transparent; color: var(--ok); border: 1px solid var(--ok); }
 .error { display: none; background: var(--bad-bg); color: var(--bad); border: 1px solid var(--bad-line); padding: 12px 16px; border-radius: 14px; margin-bottom: 16px; font-weight: 500; }
@@ -268,6 +270,7 @@ body, .side, .search, .me, .card, .pc, .empty, .modal { transition: background-c
 
     <div class="livebar" id="liveBanner" role="alert"><span class="pulse"></span><span id="liveText"></span><span class="acts"><button class="solid" id="ctlBtn" hidden title="Take back your mouse and keyboard">Stop control</button><button class="solid" id="hideBtn">Hide my screen</button><button onclick="document.getElementById('watching').scrollIntoView({behavior:'smooth'})">See who</button></span></div>
     <div class="updatebar" id="updateBar" role="status"><span id="updateText"></span><span class="sub" id="updateSub"></span><button id="updateBtn">Install</button></div>
+    <div class="updatebar warn" id="fwBar" role="alert"><span id="fwText"></span><span class="sub" id="fwSub"></span><button id="fwBtn">Fix</button></div>
     <div class="updatebar done" id="updatedBar" role="status"><span class="tick">&#10003;</span><span id="updatedText"></span><span class="sub">You're on the newest PixShare.</span><button id="updatedOk">Got it</button></div>
     <div class="error" id="error" role="alert"></div>
 
@@ -449,9 +452,11 @@ function renderRequest() {
     $("reqName").textContent = r.name;
     const ctl = r.kind === "control";
     $("reqWhat").textContent = ctl ? "wants to control your PC" : "wants to view your screen";
-    $("reqMeta").textContent = ctl ? `From ${r.ip} · they can use your mouse and keyboard until you press Stop control`
-      : `From ${r.ip} · they will see your main monitor and hear your PC's sound`;
-    $("allow").focus();
+    const from = r.pc ? `From the PC "${r.pc}" (${r.ip})` : `From ${r.ip} (not a PixShare PC we can see: check the name)`;
+    $("reqMeta").textContent = ctl ? `${from} · they can use your mouse and keyboard until you press Stop control`
+      : `${from} · they will see your main monitor and hear your PC's sound`;
+    // never focus Allow, and ignore it for a moment: someone typing in another app mustn't press it by accident
+    $("allow").blur(); armedAt = Date.now() + 1000;
   }
   // whoever is controlling could click Allow too: new requests wait until control ends
   $("allow").disabled = !!state.controller;
@@ -532,6 +537,14 @@ function render() {
   $("myLink").textContent = `http://${state.me.ip}:${state.me.port}/view`;
   $("error").classList.toggle("on", !!state.error);
   $("error").textContent = state.error || "";
+  const fw = state.firewall;  // only on the installed Windows app
+  const fwBad = !!fw && (!fw.rules || fw.public);
+  $("fwBar").classList.toggle("on", fwBad);
+  if (fwBad) {
+    $("fwText").textContent = fw.public ? "This network is set to Public" : "Windows Firewall isn't set up for PixShare";
+    $("fwSub").textContent = fw.public ? "Other PCs can't reach you. At the office, press Fix to make it Private (Windows asks for permission)."
+      : "Press Fix so only office PCs can reach PixShare (Windows asks for permission).";
+  }
   renderPeers(); renderViewers(); renderRequest(); renderReviews();
 }
 
@@ -539,9 +552,10 @@ async function refresh() {
   try { state = await api.state(); render(); } catch (e) { /* window closing */ }
 }
 
+let armedAt = 0;
 function answer(allow) {
   const r = state && state.requests[0];
-  if (!r) return;
+  if (!r || (allow && Date.now() < armedAt)) return;
   api.answer(r.rid, allow);
   state.requests.shift(); renderRequest();
   if (allow && state.controller) return;
@@ -560,6 +574,14 @@ $("copyMine").onclick = async () => { if (!api) return; await api.copy_my_link()
 let updatedSeen = false;
 $("updatedOk").onclick = () => { updatedSeen = true; $("updatedBar").classList.remove("on"); };
 $("verPill").onclick = () => { if (state.update) $("updateBar").scrollIntoView({behavior: "smooth"}); };
+$("fwBtn").onclick = async () => {
+  if (!api) return;
+  $("fwBtn").disabled = true; $("fwBtn").textContent = "Waiting for Windows…";
+  const ok = await api.fix_firewall();
+  $("fwBtn").disabled = false; $("fwBtn").textContent = "Fix";
+  toast(ok ? "Done. Only office PCs can reach PixShare now." : "Not changed. Windows didn't get permission.");
+  refresh();
+};
 $("ctlBtn").onclick = () => { if (!api) return; api.stop_control(); state.controller = null; render(); toast("You have your mouse and keyboard back"); };
 $("hideBtn").onclick = async () => { if (!api) return; state.hidden = await api.set_hidden(!state.hidden); render(); toast(state.hidden ? "Hidden. Viewers see a blur." : "Viewers can see your screen again"); };
 $("updateBtn").onclick = () => { if (!api) return; api.install_update(); if (!state.update.manual) $("updateBtn").disabled = true; };
