@@ -5,11 +5,11 @@ from pathlib import Path
 UI = Path(__file__).with_name("pixshare_ui.html")
 MOCK = """<script>
 const S = {me: {name: "Lead PC", ip: "192.168.1.17", port: 47800}, error: null, version: location.hash.includes("updated") ? "1.0.1" : "1.0.0",
-  updated: location.hash.includes("updated"), hidden: location.hash.includes("hidden"), hotkey: "Ctrl+Alt+Shift+H",
+  updated: location.hash.includes("updated"), hidden: location.hash.includes("hidden"), hotkey: "Ctrl+Alt+Shift+H", controller: location.hash.includes("control") ? "Kasun Perera" : null,
   update: /update(?!d)/.test(location.hash) ? {version: "1.0.1", status: null} : null,
   peers: [{id: "a", name: "Nimal Design", ip: "192.168.1.21", port: 47800}, {id: "b", name: "Kasun Perera", ip: "192.168.1.22", port: 47800},
           {id: "c", name: "Ama 3D", ip: "192.168.1.30", port: 47800}, {id: "d", name: "Motion Room PC", ip: "192.168.1.41", port: 47800}],
-  requests: location.hash.includes("req") ? [{rid: "r1", name: "Kasun Perera", ip: "192.168.1.22", left: 24}] : [],
+  requests: location.hash.includes("req") ? [{rid: "r1", name: "Kasun Perera", ip: "192.168.1.22", left: 24, kind: location.hash.includes("askctl") ? "control" : "view"}] : [],
   viewers: location.hash.includes("view") ? [{vid: "v1", name: "Nimal Design", ip: "192.168.1.21", secs: 190, marks: location.hash.includes("marks"), hidden: false,
              comments: location.hash.includes("marks") ? [{n: 1, text: "Logo is too small. Make it 20% bigger."}, {n: 2, text: "Move the price up"}] : []}] : [],
   reviews: location.hash.includes("rv") ? [{fid: "r1", name: "Lead PC", ip: "192.168.1.17", secs: 5, file: "Review 2026-12-09 12-40-00 r1.png",
@@ -30,6 +30,7 @@ window.pywebview = {api: {
   open_review: async fid => { calls.push(["open_review", fid]); },
   save_review: async fid => { calls.push(["save_review", fid]); return "C:/x.png"; },
   install_update: async () => { calls.push(["install_update"]); S.update.status = "downloading"; },
+  stop_control: async () => { calls.push(["stop_control"]); S.controller = null; },
   set_hidden: async h => { calls.push(["set_hidden", h]); S.hidden = h; return h; },
   save_picture: async vid => { calls.push(["save_picture", vid]); const fid = "p" + Date.now();
     S.reviews.unshift({fid, name: "Nimal Design", ip: "192.168.1.21", secs: 0, file: "Review x.png", mine: true, comments: S.viewers[0].comments}); return fid; },

@@ -1,0 +1,16 @@
+# Real mouse and keyboard check for remote control, on GitHub's throwaway Windows (never on a real PC).
+name: Windows control test
+on:
+  push:
+    branches: [mac]
+  workflow_dispatch:
+jobs:
+  control:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.14"
+      - run: python control.py
+      - run: python win_test/test_control.py

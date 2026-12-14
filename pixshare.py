@@ -23,6 +23,7 @@ import numpy as np
 from aiohttp import web
 from aiortc import RTCConfiguration, RTCPeerConnection, RTCRtpSender, RTCSessionDescription
 
+import control  # remote control: a viewer's mouse and keys on this PC (Windows)
 import screen_share_rtc as rtc  # capture + WebRTC tracks (Screen, Sound, ScreenTrack, SoundTrack)
 from updater import Updater
 
@@ -78,6 +79,8 @@ class Backend:
         self.error = None
         self.on_request = lambda: None  # the window sets this to pop itself to the front
         self.hotkey = ""  # the hide shortcut's name, once it is ours
+        self.controller = None  # vid of the one viewer allowed to use this PC's mouse and keyboard
+        self.injector = control.Injector() if control.available else None
 
     # ---------- start ----------
     def start(self):
@@ -99,6 +102,8 @@ class Backend:
         app.router.add_post("/annotate", self.annotate)
         app.router.add_post("/snapshot", self.snapshot)
         app.router.add_get("/status", self.status)
+        app.router.add_post("/control", self.ask_control)
+        app.router.add_post("/control/stop", self.leave_control)
         # handler_cancellation: a viewer who gives up while waiting takes their request off the owner's screen
         runner = web.AppRunner(app, handler_cancellation=True, access_log=None)
         try:
@@ -155,17 +160,7 @@ class Backend:
         except (ValueError, KeyError, TypeError):
             raise web.HTTPBadRequest(text="bad offer")
         name = clean_name(params.get("name")) or "Someone"
-        rid = secrets.token_hex(4)
-        future = self.loop.create_future()
-        self.requests[rid] = {"rid": rid, "name": name, "ip": request.remote, "at": time.time(), "future": future}
-        self.on_request()
-        try:
-            allow = await asyncio.wait_for(future, ASK_SECONDS)
-            reason = "denied"
-        except asyncio.TimeoutError:
-            allow, reason = False, "timeout"
-        finally:
-            self.requests.pop(rid, None)
+        allow, reason = await self._ask(name, request.remote, "view")
         if not allow:
             return web.json_response({"error": reason}, status=403)
 
@@ -182,6 +177,19 @@ class Backend:
         async def on_state():
             if pc.connectionState in ("failed", "closed"):
                 await self.drop(vid)
+
+        @pc.on("datachannel")
+        def on_channel(ch):
+            if ch.label != "control":
+                return
+
+            @ch.on("message")
+            def on_input(m):
+                # bound to this viewer's vid: input counts only while the owner has given THEM control
+                if self.controller == vid and not rtc.hidden and self.injector:
+                    self.injector.handle(m)
+
+            ch.on("close", lambda: self.controller == vid and self.end_control())
 
         if rtc.sound.name:
             pc.addTrack(rtc.SoundTrack(rtc.sound))
@@ -245,9 +253,60 @@ class Backend:
         return web.json_response({"ok": True})
 
     async def status(self, request):
-        if request.query.get("vid", "") not in self.viewers:
+        vid = request.query.get("vid", "")
+        if vid not in self.viewers:
             raise web.HTTPForbidden(text="not viewing")
-        return web.json_response({"hidden": rtc.hidden})
+        return web.json_response({"hidden": rtc.hidden, "control": "on" if self.controller == vid else
+                                  "asking" if self.viewers[vid].get("asking") else "off"})
+
+    async def _ask(self, name, ip, kind, vid=None):
+        """Show the owner an Allow/Deny box and wait. Returns (allowed, reason)."""
+        rid = secrets.token_hex(4)
+        future = self.loop.create_future()
+        self.requests[rid] = {"rid": rid, "name": name, "ip": ip, "at": time.time(), "future": future, "kind": kind, "vid": vid}
+        self.on_request()
+        try:
+            return await asyncio.wait_for(future, ASK_SECONDS), "denied"
+        except asyncio.TimeoutError:
+            return False, "timeout"
+        finally:
+            self.requests.pop(rid, None)
+
+    async def ask_control(self, request):
+        vid = request.query.get("vid", "")
+        v = self.viewers.get(vid)
+        if not v:
+            raise web.HTTPForbidden(text="not viewing")
+        if not self.injector:
+            return web.json_response({"error": "unsupported"}, status=501)
+        if self.controller == vid:
+            return web.json_response({"ok": True})
+        if self.controller or rtc.hidden or v.get("asking"):
+            return web.json_response({"error": "busy" if self.controller else "hidden" if rtc.hidden else "asking"}, status=409)
+        v["asking"] = True
+        try:
+            allow, reason = await self._ask(v["name"], v["ip"], "control", vid)
+        finally:
+            v["asking"] = False
+        # they may have left, been given... or the owner hid the screen while the box was up
+        if allow and vid in self.viewers and not self.controller and not rtc.hidden:
+            self.controller = vid
+            self._show_marks()  # puts the "is controlling your PC" banner on the owner's screen
+            self.on_request()
+            return web.json_response({"ok": True})
+        return web.json_response({"error": reason if not allow else "busy"}, status=403)
+
+    async def leave_control(self, request):
+        if self.controller and self.controller == request.query.get("vid"):
+            self.end_control()
+        return web.json_response({"ok": True})
+
+    def end_control(self):
+        """Take control back (event loop thread). Lets go of any key or button the controller was holding."""
+        if self.controller:
+            self.controller = None
+            self.injector.release_all()
+            self._show_marks()
 
     def make_review(self, v, mine=False):
         """This screen at full resolution + viewer v's marks -> PNG (+ .txt of comments). Returns the fid, or None."""
@@ -272,6 +331,8 @@ class Backend:
 
     def _show_marks(self):
         layers = [v["layer"] for v in self.viewers.values() if v.get("layer") is not None and not v.get("hidden")]
+        if self.controller in self.viewers:
+            layers.append(control_banner(self.viewers[self.controller]["name"], screen_size(), self.hotkey))
         if layers or self._overlay:
             self.overlay().show(composite(layers) if layers else None)
 
@@ -280,6 +341,8 @@ class Backend:
         return web.Response(text="ok")
 
     async def drop(self, vid):
+        if self.controller == vid:
+            self.end_control()
         v = self.viewers.pop(vid, None)
         if v:
             for s in v["pc"].getSenders():
@@ -297,6 +360,8 @@ class Backend:
     # ---------- called from the window (any thread) ----------
     def answer(self, rid, allow):
         r = self.requests.get(rid)
+        if allow and self.controller:
+            return  # the controller can click this window too: no new Allows until control ends
         if r and self.loop:
             f = r["future"]
             self.loop.call_soon_threadsafe(lambda: f.done() or f.set_result(bool(allow)))
@@ -314,8 +379,14 @@ class Backend:
             self.loop.call_soon_threadsafe(apply)
 
     def set_hidden(self, hidden):
-        rtc.hidden = bool(hidden)
+        rtc.hidden = bool(hidden)  # blocks input at once; control itself ends on the event loop
+        if rtc.hidden:
+            self.stop_control()
         return rtc.hidden
+
+    def stop_control(self):
+        if self.loop:
+            self.loop.call_soon_threadsafe(self.end_control)
 
     def rename(self, name):
         name = clean_name(name)
@@ -330,10 +401,11 @@ class Backend:
         return {
             "me": {"name": self.name, "ip": rtc.lan_ip(), "port": self.port},
             "hidden": rtc.hidden, "hotkey": self.hotkey,
+            "controller": self.controller in self.viewers and self.viewers[self.controller]["name"] or None,
             "error": self.error or (MAC_NO_CAPTURE if MAC and rtc.screen and not mac.can_capture() else None),
             "peers": sorted(({k: p[k] for k in ("id", "name", "ip", "port")} for p in peers),
                             key=lambda p: p["name"].lower()),
-            "requests": [{"rid": r["rid"], "name": r["name"], "ip": r["ip"],
+            "requests": [{"rid": r["rid"], "name": r["name"], "ip": r["ip"], "kind": r.get("kind", "view"),
                           "left": max(0, round(ASK_SECONDS - (now - r["at"])))} for r in list(self.requests.values())],
             "viewers": [{"vid": v["vid"], "name": v["name"], "ip": v["ip"], "secs": round(now - v["since"]),
                          "marks": v.get("layer") is not None, "hidden": v.get("hidden", False),
@@ -399,6 +471,9 @@ class Api:
 
     def set_hidden(self, hidden):
         return self._b.set_hidden(hidden)
+
+    def stop_control(self):
+        self._b.stop_control()
 
     def save_picture(self, vid):
         """Owner side: this screen + viewer vid's marks, saved like a sent picture. Returns the fid, or None."""
@@ -492,6 +567,25 @@ def marks_layer(png, size):
         im = im.resize(size, Image.BILINEAR)
     rgba = np.asarray(im)
     return premultiplied_bgra(rgba) if rgba[..., 3].any() else None
+
+
+def control_banner(name, size, hotkey):
+    """A red strip at the top of the owner's screen while someone controls it (the marks layer: never sent to viewers)."""
+    from PIL import Image, ImageDraw, ImageFont
+    w, h = size
+    text = f"{name} is controlling your PC" + (f"  \u00b7  {hotkey} takes it back" if hotkey else "")
+    try:
+        font = ImageFont.truetype("segoeuib.ttf" if not MAC else "Helvetica", max(14, w // 110))
+    except OSError:
+        font = ImageFont.load_default(max(14, w // 110))
+    im = Image.new("RGBA", (w, h), (0, 0, 0, 0))
+    d = ImageDraw.Draw(im)
+    l, t, r, b = d.textbbox((0, 0), text, font=font)
+    pad = font.size
+    box = ((w - (r - l)) // 2 - pad, 6, (w + (r - l)) // 2 + pad, 6 + (b - t) + pad)
+    d.rounded_rectangle(box, radius=pad // 2, fill=(220, 38, 38, 235))
+    d.text((box[0] + pad - l, box[1] + pad // 2 - t), text, font=font, fill=(255, 255, 255, 255))
+    return premultiplied_bgra(np.asarray(im))
 
 
 def composite(layers):

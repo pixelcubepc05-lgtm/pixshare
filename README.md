@@ -109,6 +109,7 @@ Call it about every **700 ms** (polling). Returns:
 | `hide_marks(vid, hidden)` | Hide / Show in "Watching you" | – (the viewer is told on their next mark) |
 | `set_hidden(hidden)` | Hide my screen / Show my screen (red bar) | the new state. While hidden, viewers get a heavy blur and silence (made on this PC, so the real picture never leaves it) and `/snapshot` is refused. **Ctrl+Alt+Shift+H** does the same (not Ctrl+Shift+H, which Figma, Photoshop and VS Code use) from anywhere (`state.hotkey` is true when PixShare got that shortcut) |
 | `save_picture(vid)` | Save picture in "Watching you" | the review's fid (it opens like a sent picture, titled "Your screen with X's marks", `mine: true`), or `null` |
+| `stop_control()` | Stop control (red bar) | nothing. Takes the mouse and keyboard back from whoever controls this PC and lets go of any key they held. Hiding the screen (button or Ctrl+Alt+Shift+H) also ends control, and it is not given back on Show |
 
 - The API is ready only after the `pywebviewready` event: `window.addEventListener("pywebviewready", () => { api = window.pywebview.api; ... })`.
 - **Security:** names come from other PCs, so they are untrusted. Always insert them with `textContent` or escape them. Never put a raw name into `innerHTML`.
@@ -146,7 +147,7 @@ The video keeps playing. A see-through `<canvas>` sits exactly on the video pict
 - `hidden`: the owner pressed Hide. Show a red note. `onVideo`: the owner's Windows can't keep the marks out of screen capture (before Windows 10 2004), so the canvas goes invisible and you see the marks inside the video instead.
 - **Owner side:** the marks appear on their main monitor in a click-through, always-on-top layer that is left out of screen capture, so they never show twice in the video. They disappear on Done, Stop, or when the viewer leaves. Nothing is saved unless the viewer presses **Send picture**.
 - **Send picture**: waits until the owner has your latest marks, then `POST /snapshot?vid=<vid>` (no body). The owner's PixShare builds the picture itself from its **full-resolution screen capture** (not the compressed video) plus your marks, saves a lossless PNG, and pops it up. `200` = sent, `409` = the owner has hidden their screen. You can keep drawing afterwards.
-- **Hidden screen**: every 1.5 s the page asks `GET /status?vid=<vid>` → `{"hidden": bool}` and shows "OWNER hid their screen for a moment" over the blurred video.
+- **Hidden screen**: every 1.5 s the page asks `GET /status?vid=<vid>` → `{"hidden": bool, "control": "on"|"asking"|"off"}` and shows "OWNER hid their screen for a moment" over the blurred video.
 - PixShare's own main window is kept out of screen capture (Windows 10 2004+), so viewers and saved pictures never show it.
 - Marks are stored as objects (not pixels) and redrawn, so Select/Undo/Redo work. Line widths and text size scale with the screen size.
 
@@ -171,7 +172,7 @@ const OWNER = /*OWNER*/"";   // the server replaces /*OWNER*/"" with the owner's
 ## What the UI must keep
 1. `pixshare_ui.html` uses only `window.pywebview.api` (the 13 calls above), after `pywebviewready`.
 2. `viewer.html` contains the literal text `/*OWNER*/""` exactly once.
-3. `viewer.html` keeps the endpoints `/offer`, `/settings`, `/bye`, `/annotate`, `/snapshot`, `/status` and their behaviour.
+3. `viewer.html` keeps the endpoints `/offer`, `/settings`, `/bye`, `/annotate`, `/snapshot`, `/status`, `/control`, `/control/stop` and their behaviour, and opens the `control` data channel before its offer.
 4. Untrusted names are never inserted as HTML.
 5. No external resources (fonts, CDNs, images from the internet).
 6. File names stay `pixshare_ui.html` and `viewer.html`.
@@ -215,6 +216,16 @@ python pixshare.py --port 47811 --name "Nimal Design"
 python -m PyInstaller --onefile --windowed --name PixShare --icon pixshare.ico --add-data "pixshare_ui.html;." --add-data "viewer.html;." --exclude-module cv2 --exclude-module tkinter --collect-all aiortc --collect-all av --collect-all dxcam --collect-all aioice --collect-all soundcard --collect-all webview --collect-all clr_loader --collect-all pythonnet pixshare.py
 ```
 Close any running PixShare.exe first, or the build fails with "Access denied".
+
+## Remote control (Windows owners)
+
+A viewer presses **Request control**; the owner gets a second Allow box ("X wants to control your PC"). After Allow, the viewer's mouse, clicks, wheel and keys reach the owner's PC (`control.py`, `SendInput`), and the owner can keep using their own mouse too.
+- **Transport:** a WebRTC data channel named `control`, opened by the viewer before the offer (encrypted like the video). Input counts only from the viewer whose `vid` was allowed, and never while the screen is hidden. Messages are checked and clamped (`control.py` lists the format).
+- **One controller at a time.** `POST /control?vid=` asks (409 busy/hidden, 403 denied/timeout, 501 on a Mac owner); `POST /control/stop?vid=` gives it back.
+- **The owner always knows and can take it back:** the window's red bar says "X is controlling your PC" with **Stop control**; a red strip at the top of the screen says the same (drawn on the marks layer, so viewers don't see it). Stop control, Hide my screen / **Ctrl+Alt+Shift+H**, or the viewer leaving end it at once, and any key or button still held is released.
+- **While someone controls, Allow is greyed out** (they could click it themselves); new requests wait until control ends.
+- **Limits:** admin windows (UAC prompts, Task Manager, apps run as administrator) ignore it, as Windows protects them; Ctrl+Alt+Del can't be sent; keys the viewer's browser keeps (Alt+Tab, the Windows key) stay on the viewer's PC; keys go by position, so both PCs should use the same keyboard layout; phones can't control. Not on Mac yet.
+- Tests: `python control.py` (no real input), and `win_test/test_control.py` with real input on GitHub's Windows only (`windows-test.yml`).
 
 ## Network facts (for help text in the UI)
 - Ports: **TCP 47800** (viewer page + video), **UDP 47801** (finding PCs). Windows Firewall asks on first start: allow **Private networks**.

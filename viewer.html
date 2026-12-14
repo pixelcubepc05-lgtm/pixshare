@@ -67,6 +67,8 @@
   .chip:hover { background: rgba(255,255,255,.18); }
   .chip.accent { background: var(--brand); }
   .chip.stop { background: var(--danger); }
+  .chip[hidden] { display: none; }
+  .chip.on-ctl { background: #f59e0b; color: #1c1b2e; }
   .chip.stop:hover { background: #d93542; }
   .chip svg { width: 15px; height: 15px; flex: none; }
   .bar select { appearance: none; -webkit-appearance: none; background: rgba(255,255,255,.1); border: 0; border-radius: 999px; color: #fff; font-size: 13px; font-weight: 600;
@@ -180,6 +182,10 @@
     <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M8 3H5a2 2 0 0 0-2 2v3M21 8V5a2 2 0 0 0-2-2h-3M3 16v3a2 2 0 0 0 2 2h3M16 21h3a2 2 0 0 0 2-2v-3"/></svg>
     <span class="lbl">Full screen</span>
   </button>
+  <button class="chip" id="ctlBtn" title="Ask to use their mouse and keyboard" aria-label="Request control">
+    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round"><path d="M5 3l14 8-6 1.5L10 19Z"/></svg>
+    <span class="lbl" id="ctlLbl">Request control</span>
+  </button>
   <button class="chip" id="reviewBtn" title="Draw and comment on their screen (R)" aria-label="Annotate their screen">
     <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 20h9"/><path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4Z"/></svg>
     <span class="lbl">Annotate</span>
@@ -248,13 +254,14 @@ async function ask() {
   pc = new RTCPeerConnection({iceServers: []});
   pc.addTransceiver("video", {direction: "recvonly"});
   pc.addTransceiver("audio", {direction: "recvonly"});
+  ctl = pc.createDataChannel("control");  // before the offer, so it's part of this connection
   const stream = new MediaStream();
   $("v").srcObject = stream;
   pc.ontrack = e => { stream.addTrack(e.track); if (e.track.kind === "audio") $("soundBtn").hidden = false; };
   pc.onconnectionstatechange = () => {
     if (pc.connectionState === "connected") { show(null); poke(); applySettings(); }
     if (["failed", "closed", "disconnected"].includes(pc.connectionState) && !ended) {
-      ended = true; vid = null; pc.close();
+      ended = true; vid = null; pc.close(); setCtl("off");
       if (reviewing) closeReview();
       message(`${OWNER} stopped sharing`, "The viewing session has ended.");
     }
@@ -308,7 +315,73 @@ setInterval(async () => {
   if (!vid) { $("hiddenCard").classList.remove("on"); return; }
   const r = await fetch(`/status?vid=${vid}`).then(r => r.ok ? r.json() : null).catch(() => null);
   if (r) $("hiddenCard").classList.toggle("on", r.hidden);
+  if (r && ctlState === "on" && r.control !== "on") { setCtl("off"); toast(`${OWNER} took back control`); }
 }, 1500);
+
+// ---------- remote control: only after the owner presses Allow a second time ----------
+let ctl = null, ctlState = "off", lastXY = {x: 0, y: 0}, moveQueued = false;
+const heldKeys = new Set(), heldButtons = new Set();
+if (matchMedia("(pointer: coarse)").matches) $("ctlBtn").hidden = true;  // phones and tablets: watch and draw only
+function sendCtl(m) { if (ctlState === "on" && !reviewing && ctl && ctl.readyState === "open") ctl.send(JSON.stringify(m)); }
+function releaseAll() {
+  heldKeys.forEach(c => sendCtl({t: "k", c, d: false})); heldKeys.clear();
+  heldButtons.forEach(b => sendCtl({t: "b", b, d: false, ...lastXY})); heldButtons.clear();
+}
+function setCtl(st) {
+  if (st !== "on") releaseAll();
+  ctlState = st;
+  $("ctlLbl").textContent = st === "on" ? "Stop control" : st === "asking" ? "Waiting…" : "Request control";
+  $("ctlBtn").classList.toggle("on-ctl", st === "on");
+}
+// where on THEIR screen the mouse is (0..1), allowing for the black bars around the video
+function videoXY(e) {
+  const v = $("v"), r = v.getBoundingClientRect(), vw = v.videoWidth, vh = v.videoHeight;
+  if (!vw || !vh) return null;
+  const k = Math.min(r.width / vw, r.height / vh), w = vw * k, h = vh * k;
+  const x = (e.clientX - r.left - (r.width - w) / 2) / w, y = (e.clientY - r.top - (r.height - h) / 2) / h;
+  return {x: Math.min(1, Math.max(0, x)), y: Math.min(1, Math.max(0, y)), inside: x >= 0 && y >= 0 && x <= 1 && y <= 1};
+}
+$("ctlBtn").onclick = async () => {
+  if (!vid || ctlState === "asking") return;
+  if (ctlState === "on") { setCtl("off"); fetch(`/control/stop?vid=${vid}`, {method: "POST"}); toast("You stopped controlling"); return; }
+  if (reviewing) closeReview();
+  setCtl("asking"); toast(`Asking ${OWNER} for control…`);
+  const res = await fetch(`/control?vid=${vid}`, {method: "POST"}).catch(() => null);
+  const d = res ? await res.json().catch(() => ({})) : {};
+  if (res && res.ok) { setCtl("on"); toast(`You're controlling ${OWNER}'s PC`); return; }
+  setCtl("off");
+  toast({unsupported: `Control isn't available on ${OWNER}'s computer yet`, busy: "Someone else is controlling it right now",
+         hidden: `${OWNER} has hidden their screen`, timeout: `${OWNER} didn't answer`}[d.error] || `${OWNER} said no`);
+};
+const vEl = $("v");
+vEl.addEventListener("mousemove", e => {
+  if (ctlState !== "on") return;
+  const p = videoXY(e); if (!p) return;
+  lastXY = {x: p.x, y: p.y};
+  if (!moveQueued) { moveQueued = true; requestAnimationFrame(() => { moveQueued = false; sendCtl({t: "m", ...lastXY}); }); }
+});
+vEl.addEventListener("mousedown", e => {
+  if (ctlState !== "on") return;
+  const p = videoXY(e); if (!p || !p.inside) return;
+  e.preventDefault(); lastXY = {x: p.x, y: p.y};
+  heldButtons.add(e.button); sendCtl({t: "b", b: e.button, d: true, ...lastXY});
+});
+document.addEventListener("mouseup", e => {
+  if (!heldButtons.has(e.button)) return;
+  const p = videoXY(e); if (p) lastXY = {x: p.x, y: p.y};
+  heldButtons.delete(e.button); sendCtl({t: "b", b: e.button, d: false, ...lastXY});
+});
+vEl.addEventListener("wheel", e => {
+  if (ctlState !== "on") return;
+  e.preventDefault();
+  const px = e.deltaMode === 1 ? e.deltaY * 40 : e.deltaMode === 2 ? e.deltaY * 800 : e.deltaY;
+  sendCtl({t: "w", d: Math.round(-px * 1.2)});  // 100 px of browser scroll = one wheel notch
+}, {passive: false});
+vEl.addEventListener("contextmenu", e => { if (ctlState === "on") e.preventDefault(); });
+document.addEventListener("keyup", e => { if (heldKeys.delete(e.code)) sendCtl({t: "k", c: e.code, d: false}); });
+// keyup never comes once this window loses focus: let go of everything, or their PC keeps a key held down
+window.addEventListener("blur", releaseAll);
+document.addEventListener("visibilitychange", () => document.hidden && releaseAll());
 
 // sound: browsers only autoplay muted video
 $("soundBtn").onclick = () => {
@@ -321,6 +394,7 @@ $("fullBtn").onclick = toggleFull;
 document.addEventListener("keydown", e => {
   if (e.target.closest("input, textarea, select")) return;  // typing a name or comment must not trigger shortcuts
   if (reviewing) return reviewKey(e);
+  if (ctlState === "on") { e.preventDefault(); heldKeys.add(e.code); sendCtl({t: "k", c: e.code, d: true}); return; }
   if ((e.key === "f" || e.key === "F") && !$("askName").classList.contains("on")) toggleFull();
   if ((e.key === "r" || e.key === "R") && $("bar").classList.contains("on")) openReview();
 });
@@ -340,7 +414,8 @@ qSel.onchange = fSel.onchange = applySettings;
 
 // controls fade out when the mouse rests
 let hideT;
-function poke() { if (reviewing) return; $("bar").classList.remove("hide"); clearTimeout(hideT); hideT = setTimeout(() => $("bar").classList.add("hide"), 2500); }
+// while controlling, the bar only shows near the top, so it doesn't cover what they click
+function poke(e) { if (reviewing || (ctlState === "on" && e && e.clientY > 80)) return; $("bar").classList.remove("hide"); clearTimeout(hideT); hideT = setTimeout(() => $("bar").classList.add("hide"), 2500); }
 ["mousemove", "touchstart"].forEach(ev => document.addEventListener(ev, poke));
 
 // resolution / fps readout
