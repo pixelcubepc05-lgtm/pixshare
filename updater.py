@@ -5,6 +5,7 @@ The app checks for a newer release, downloads it over HTTPS, checks the SHA-256,
 """
 import hashlib
 import json
+import os
 import platform
 import subprocess
 import sys
@@ -132,8 +133,18 @@ class Updater:
             self.status = f"Update failed: {e}"
             return
         # Start the new copy a moment after this one has closed and freed its network port.
-        subprocess.Popen(f'cmd /c ping -n 4 127.0.0.1 >nul & start "" "{self.exe}"', creationflags=0x08000000)
+        subprocess.Popen(f'cmd /c ping -n 4 127.0.0.1 >nul & start "" "{self.exe}"', creationflags=0x08000000,
+                         env=fresh_env())
         on_done()
+
+
+def fresh_env():
+    """Environment for starting PixShare.exe from PixShare.exe. Without this, PyInstaller's settings from this copy
+    make the new one look for its files in this copy's temp folder, deleted as this one closes ("Failed to load
+    Python DLL")."""
+    env = {k: v for k, v in os.environ.items() if not k.startswith(("_PYI_", "_MEI"))}
+    env["PYINSTALLER_RESET_ENVIRONMENT"] = "1"
+    return env
 
 
 if __name__ == "__main__":  # self-check: python updater.py

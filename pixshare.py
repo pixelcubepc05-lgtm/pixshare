@@ -746,6 +746,8 @@ def main():
     parser.add_argument("--private-network", action="store_true", help="with --firewall: make Public networks Private")
     parser.add_argument("--firewall-remove", action="store_true", help="remove the firewall rules (uninstall)")
     args = parser.parse_args()
+    # anything this app starts (the elevated firewall step, an updated copy) is a new PixShare, not a part of this one
+    os.environ["PYINSTALLER_RESET_ENVIRONMENT"] = "1"
     if args.firewall or args.firewall_remove:
         import firewall
         sys.exit(firewall.remove(sys.executable) if args.firewall_remove
