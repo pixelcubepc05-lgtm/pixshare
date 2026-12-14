@@ -29,6 +29,11 @@ codesign --force --deep -s - "$APP"
 codesign --verify --deep --strict "$APP" && echo "signature: valid"
 
 rm -rf dmg && mkdir dmg && cp -R "$APP" dmg/ && ln -s /Applications dmg/Applications
-hdiutil create -volname PixShare -srcfolder dmg -ov -format UDZO "dist/PixShare-mac-$ARCH.dmg"
+# hdiutil sometimes fails with "Resource busy" on GitHub's Macs: try a few times
+for try in 1 2 3 4 5; do
+  hdiutil create -volname PixShare -srcfolder dmg -ov -format UDZO "dist/PixShare-mac-$ARCH.dmg" && break
+  [ "$try" = 5 ] && exit 1
+  echo "hdiutil failed, trying again"; sleep 10
+done
 rm -rf dmg
 shasum -a 256 "dist/PixShare-mac-$ARCH.dmg"
