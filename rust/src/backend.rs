@@ -397,7 +397,13 @@ impl Backend {
     }
 
     pub fn url(&self) -> String {
-        format!("http://{}/view", SocketAddr::new(discovery::lan_ip(), self.port()))
+        let host = self.0.config.host;
+        let ip = if host.is_loopback() || !host.is_unspecified() {
+            host
+        } else {
+            discovery::lan_ip()
+        };
+        format!("http://{}/view", SocketAddr::new(ip, self.port()))
     }
 }
 

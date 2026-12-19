@@ -48,6 +48,22 @@ jobs:
           if "$exe" --help | grep -q -- --auto-allow; then echo "--auto-allow must not exist in release builds"; exit 1; fi
           ls -l "$exe"
 
+      # A test download for trying the new version by hand (GitHub > Actions > this run > Artifacts).
+      # Never an office release: those come only from v*.*.* tags through release.yml.
+      - name: Package the Windows test download
+        if: matrix.os == 'windows-latest'
+        run: |
+          mkdir -p test-download
+          cp target/release/pixshare.exe test-download/PixShare-test.exe
+          cp dist/READ-ME-FIRST.txt test-download/
+          sha256sum test-download/PixShare-test.exe
+      - uses: actions/upload-artifact@v4
+        if: matrix.os == 'windows-latest'
+        with:
+          name: PixShare-2-test-windows-${{ github.sha }}
+          path: rust/test-download/
+          retention-days: 30
+
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
