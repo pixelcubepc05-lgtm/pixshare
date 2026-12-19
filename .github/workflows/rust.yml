@@ -1,0 +1,67 @@
+# PixShare 2 (Rust): checks, tests and builds on Windows and Mac. Runs only for the rust branch;
+# it never makes a release, so office PCs keep getting the Python version until v2.0 is ready.
+name: Rust
+
+on:
+  push:
+    branches: [rust]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: windows-latest
+          - os: macos-latest      # Apple Silicon
+          - os: macos-15-intel    # Intel Mac
+    runs-on: ${{ matrix.os }}
+    defaults:
+      run:
+        working-directory: rust
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy, rustfmt
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: rust
+
+      - name: Formatting
+        run: cargo fmt --check
+      - name: Lints (warnings are errors)
+        run: cargo clippy --all-targets --all-features -- -D warnings
+      - name: Unit tests
+        run: cargo test --all-features
+
+      - name: Release build
+        run: cargo build --release
+      - name: Release build has no test switches
+        run: |
+          exe=target/release/pixshare; [ -f "$exe.exe" ] && exe="$exe.exe"
+          if "$exe" --help | grep -q -- --auto-allow; then echo "--auto-allow must not exist in release builds"; exit 1; fi
+          ls -l "$exe"
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: End-to-end view test (real WebRTC viewer)
+        run: |
+          cargo build --release --features test-hooks
+          python -m pip install --quiet aiortc aiohttp
+          exe=target/release/pixshare; [ -f "$exe.exe" ] && exe="$exe.exe"
+          "$exe" --host 127.0.0.1 --port 47813 --name "CI PC" --auto-allow --test-pattern > server.log 2>&1 &
+          sleep 3
+          python tests/e2e_view.py http://127.0.0.1:47813 --min-fps 15 || { tail -40 server.log; exit 1; }
+
+      - name: Dependency audit (known security problems)
+        if: matrix.os == 'windows-latest'
+        run: |
+          cargo install cargo-audit --locked --quiet
+          cargo audit
