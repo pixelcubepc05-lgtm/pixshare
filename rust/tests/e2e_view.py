@@ -20,6 +20,7 @@ async def main() -> int:
     ap.add_argument("--min-fps", type=float, default=20)
     ap.add_argument("--size", default="1920x1080")
     ap.add_argument("--seconds", type=float, default=6)
+    ap.add_argument("--tone", action=argparse.BooleanOptionalAction, default=True, help="the app plays its test tone (--test-pattern)")
     a = ap.parse_args()
     want_w, want_h = (int(v) for v in a.size.split("x"))
     if "127.0.0.1" in a.base:
@@ -46,9 +47,20 @@ async def main() -> int:
         pc.createDataChannel("control")  # and opens the control channel before the offer
         got = asyncio.get_event_loop().create_future()
         frames = []
+        sound = []  # (time, loudest sample) per piece of sound
 
         @pc.on("track")
         def on_track(track):
+            if track.kind == "audio":
+                async def listen():
+                    while True:
+                        try:
+                            f = await track.recv()
+                        except Exception:
+                            return
+                        sound.append((time.perf_counter(), int(abs(f.to_ndarray()).max())))
+                asyncio.ensure_future(listen())
+                return
             if track.kind != "video":
                 return
 
@@ -88,6 +100,10 @@ async def main() -> int:
             check(fps >= a.min_fps, f"frame rate {fps:.1f} fps (need {a.min_fps})")
             w, h = frames[-1][1], frames[-1][2]
             check((w, h) == (want_w, want_h), f"picture size {w}x{h} (want {want_w}x{want_h})")
+            heard = [v for t, v in sound if t >= start]
+            check(len(heard) >= a.seconds * 30, f"sound arrives ({len(heard) / a.seconds:.0f} pieces/s, want 50)")
+            if a.tone:
+                check(max(heard, default=0) > 3000, f"the test tone is heard (loudest {max(heard, default=0)})")
 
             async with http.get(f"{a.base}/status?vid={ans['vid']}") as r:
                 check(r.status == 200 and (await r.json()).get("control") == "off", "status works for the viewer")

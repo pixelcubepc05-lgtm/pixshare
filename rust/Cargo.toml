@@ -28,6 +28,7 @@ wry = { version = "0.58", default-features = false }
 tao = { version = "0.38", default-features = false, features = ["rwh_06"] }
 arboard = { version = "3", default-features = false }
 sha2 = "0.10"
+opus = "0.4"
 
 [dev-dependencies]
 
@@ -39,6 +40,7 @@ test-hooks = []
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_UI_WindowsAndMessaging", "Win32_UI_Shell", "Win32_System_Threading", "Win32_System_Registry"] }
 windows-capture = "2"
+wasapi = "0.28"
 
 [profile.release]
 lto = "thin"

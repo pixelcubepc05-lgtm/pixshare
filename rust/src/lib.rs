@@ -11,6 +11,7 @@ pub mod guard;
 pub mod keyframe;
 pub mod server;
 pub mod settings;
+pub mod sound;
 pub mod updater;
 pub mod video;
 #[cfg(windows)]

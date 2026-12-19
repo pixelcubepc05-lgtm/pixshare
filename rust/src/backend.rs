@@ -98,6 +98,7 @@ pub(crate) struct Inner {
     /// Tells our own beacons apart from other PCs' (two copies can share an address).
     pub id: String,
     pub video: Video,
+    pub sound: crate::sound::Sound,
     state: Mutex<State>,
     on_request: Mutex<Option<Arc<dyn Fn() + Send + Sync>>>,
     port: Mutex<u16>,
@@ -157,11 +158,13 @@ impl Backend {
             .map(settings::clean_name)
             .filter(|n| !n.is_empty());
         let video = Video::start(config.test_pattern)?;
+        let test_tone = config.test_pattern; // tests: a steady tone instead of the speakers
         let port = config.port;
         Ok(Self(Arc::new(Inner {
             config,
             id: random_hex(4),
             video,
+            sound: crate::sound::Sound::new(test_tone),
             state: Mutex::new(State {
                 name: name.unwrap_or_else(settings::load_name),
                 ..Default::default()
@@ -178,6 +181,10 @@ impl Backend {
 
     pub fn video(&self) -> &Video {
         &self.0.video
+    }
+
+    pub fn sound(&self) -> &crate::sound::Sound {
+        &self.0.sound
     }
 
     pub fn config(&self) -> &Config {
@@ -334,6 +341,7 @@ impl Backend {
     /// Hide my screen: viewers get a blur (and, once sound is built, silence), never the real picture.
     pub fn set_hidden(&self, hidden: bool) -> bool {
         self.0.video.set_hidden(hidden);
+        self.0.sound.set_hidden(hidden); // a hidden screen is silent too
         hidden
     }
 

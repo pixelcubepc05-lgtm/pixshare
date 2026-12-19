@@ -18,7 +18,7 @@ use rtc::media::Sample;
 use rtc::media_stream::MediaStreamTrack;
 use rtc::peer_connection::configuration::RTCConfigurationBuilder;
 use rtc::peer_connection::configuration::interceptor_registry::register_default_interceptors;
-use rtc::peer_connection::configuration::media_engine::{MIME_TYPE_H264, MediaEngine};
+use rtc::peer_connection::configuration::media_engine::{MIME_TYPE_H264, MIME_TYPE_OPUS, MediaEngine};
 use rtc::peer_connection::configuration::setting_engine::SettingEngineBuilder;
 use rtc::peer_connection::sdp::RTCSessionDescription;
 use rtc::rtp_transceiver::rtp_sender::{
@@ -217,6 +217,13 @@ async fn connect(b: &Backend, sdp: String, name: String, ip: IpAddr) -> anyhow::
         },
         RtpCodecKind::Video,
     )?;
+    media.register_codec(
+        RTCRtpCodecParameters {
+            rtp_codec: opus(),
+            payload_type: 111,
+        },
+        RtpCodecKind::Audio,
+    )?;
     let registry = register_default_interceptors(Registry::new(), &mut media)?
         .with(Slot::from(14_000), crate::keyframe::KeyframeRequests::default());
     let (gathered_tx, mut gathered) = mpsc::channel(1);
@@ -264,6 +271,24 @@ async fn connect(b: &Backend, sdp: String, name: String, ip: IpAddr) -> anyhow::
         ),
     )?);
     let sender = pc.add_track(track.clone() as Arc<dyn TrackLocal>).await?;
+    let sound_track = Arc::new(TrackLocalStaticSample::new(
+        Instant::now(),
+        MediaStreamTrack::new(
+            "pixshare".into(),
+            "sound".into(),
+            "sound".into(),
+            RtpCodecKind::Audio,
+            vec![RTCRtpEncodingParameters {
+                rtp_coding_parameters: RTCRtpCodingParameters {
+                    ssrc: Some(rand::random()),
+                    ..Default::default()
+                },
+                codec: opus(),
+                ..Default::default()
+            }],
+        ),
+    )?);
+    let sound_sender = pc.add_track(sound_track.clone() as Arc<dyn TrackLocal>).await?;
     pc.set_remote_description(RTCSessionDescription::offer(sdp)?).await?;
     let answer = pc.create_answer(None).await?;
     pc.set_local_description(answer).await?;
@@ -281,6 +306,13 @@ async fn connect(b: &Backend, sdp: String, name: String, ip: IpAddr) -> anyhow::
         .map(|c| c.payload_type)
         .ok_or_else(|| anyhow::anyhow!("the viewer doesn't accept H.264"))?;
     let ssrc = *track.ssrcs().await.first().ok_or_else(|| anyhow::anyhow!("no ssrc"))?;
+    // a viewer that didn't ask for sound (no audio in its offer) just gets the picture
+    let sound_pt = sound_sender
+        .get_parameters()
+        .await
+        .ok()
+        .and_then(|p| p.rtp_parameters.codecs.first().map(|c| c.payload_type));
+    let sound_ssrc = sound_track.ssrcs().await.first().copied();
 
     let (quality_tx, quality_rx) = watch::channel(DEFAULT_QUALITY);
     b.add_viewer(
@@ -293,17 +325,50 @@ async fn connect(b: &Backend, sdp: String, name: String, ip: IpAddr) -> anyhow::
             quality: quality_tx,
         },
     );
-    let video = b.video().clone();
+    let (video, sound) = (b.video().clone(), b.sound().clone());
     tokio::spawn(async move {
         if tokio::time::timeout(Duration::from_secs(20), connected.notified())
             .await
             .is_ok()
         {
+            if let (Some(pt), Some(ssrc)) = (sound_pt, sound_ssrc) {
+                tokio::spawn(send_sound(sound, sound_track, ssrc, pt));
+            }
             send_pictures(video, track, ssrc, payload_type, quality_rx).await;
         }
     });
     let (w, h) = b.video().screen_size();
     Ok(json!({ "sdp": local.sdp, "type": "answer", "vid": vid, "screen": [w, h] }))
+}
+
+/// One viewer's sound, until they leave.
+async fn send_sound(sound: crate::sound::Sound, track: Arc<TrackLocalStaticSample>, ssrc: u32, payload_type: u8) {
+    let mut pieces = sound.subscribe();
+    loop {
+        tokio::select! {
+            event = track.poll() => if event.is_none() { break }, // connection closed
+            piece = pieces.recv() => match piece {
+                Ok(data) => {
+                    let sample = Sample { data, duration: crate::sound::PIECE_TIME, ..Sample::new(Instant::now()) };
+                    if track.sample_writer(ssrc, payload_type).write_sample(&sample).await.is_err() {
+                        break;
+                    }
+                }
+                Err(broadcast::error::RecvError::Lagged(_)) => {} // a little sound lost; carry on
+                Err(broadcast::error::RecvError::Closed) => break, // no sound on this PC
+            },
+        }
+    }
+}
+
+fn opus() -> RTCRtpCodec {
+    RTCRtpCodec {
+        mime_type: MIME_TYPE_OPUS.to_owned(),
+        clock_rate: crate::sound::RATE,
+        channels: 2,
+        sdp_fmtp_line: "minptime=10;useinbandfec=1;stereo=1;sprop-stereo=1".to_owned(),
+        rtcp_feedback: vec![],
+    }
 }
 
 /// One viewer's pictures, at the quality they chose, until they leave.
