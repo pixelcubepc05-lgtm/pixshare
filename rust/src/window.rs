@@ -1,0 +1,276 @@
+//! The owner's window: the same page as the Python version (`pixshare_ui.html`, unchanged), in the system's
+//! web view (Edge WebView2 on Windows, WebKit on Mac). The page calls `window.pywebview.api.<name>(...)`;
+//! a small script gives it that object and sends each call here, where [`call`] answers it.
+//!
+//! Security: only this page gets the bridge. It loads from the app itself (never the network), may not
+//! navigate anywhere else or open windows, and calls from any other address are ignored.
+
+use std::borrow::Cow;
+use std::collections::HashMap;
+
+use anyhow::{Context, Result};
+use serde_json::{Value, json};
+use tao::dpi::LogicalSize;
+use tao::event::{Event, WindowEvent};
+use tao::event_loop::{ControlFlow, EventLoopBuilder, EventLoopProxy};
+use tao::window::{Window, WindowBuilder, WindowId};
+use wry::http::{Request, Response, header};
+use wry::{WebContext, WebView, WebViewBuilder};
+
+use crate::backend::Backend;
+
+const PAGE: &str = include_str!("../../pixshare_ui.html");
+const ORIGINS: [&str; 2] = ["http://pixshare.localhost", "pixshare://localhost"]; // Windows, Mac
+
+/// Gives the page the `window.pywebview.api` it was written for: every method returns a promise.
+const BRIDGE: &str = r#"(() => {
+  let next = 0;
+  const waiting = new Map();
+  window.__pixshareReply = (id, ok, value) => {
+    const w = waiting.get(id);
+    if (!w) return;
+    waiting.delete(id);
+    ok ? w[0](value) : w[1](new Error(value));
+  };
+  const api = new Proxy({}, { get: (_, name) => (...args) => new Promise((resolve, reject) => {
+    const id = ++next;
+    waiting.set(id, [resolve, reject]);
+    window.ipc.postMessage(JSON.stringify({ id, name, args }));
+  }) });
+  window.pywebview = { api };
+  window.addEventListener("DOMContentLoaded", () => window.dispatchEvent(new Event("pywebviewready")));
+})();"#;
+
+enum Do {
+    Run(String),
+    Front,
+    View { title: String, url: String },
+}
+
+pub fn run(backend: Backend) -> Result<()> {
+    let event_loop = EventLoopBuilder::<Do>::with_user_event().build();
+    let proxy = event_loop.create_proxy();
+    let window = WindowBuilder::new()
+        .with_title("PixShare")
+        .with_inner_size(LogicalSize::new(1060.0, 700.0))
+        .with_min_inner_size(LogicalSize::new(780.0, 520.0))
+        .with_window_icon(icon())
+        .build(&event_loop)?;
+    // never in the picture viewers see (a viewer's own name and requests stay private)
+    window.set_content_protection(true);
+
+    let data = crate::settings::file().and_then(|f| f.parent().map(|d| d.join("webview2")));
+    let mut context = WebContext::new(data);
+    let (b, p) = (backend.clone(), proxy.clone());
+    let main_view = WebViewBuilder::new_with_web_context(&mut context)
+        .with_custom_protocol("pixshare".into(), |_, _| {
+            Response::builder()
+                .header(header::CONTENT_TYPE, "text/html; charset=utf-8")
+                .body(Cow::Borrowed(PAGE.as_bytes()))
+                .unwrap()
+        })
+        .with_url("pixshare://localhost/")
+        .with_initialization_script_for_main_only(BRIDGE, true)
+        .with_navigation_handler(|url| ORIGINS.iter().any(|o| url.starts_with(o)))
+        .with_new_window_req_handler(|_, _| wry::NewWindowResponse::Deny)
+        .with_ipc_handler(move |request: Request<String>| {
+            let from = request.uri().to_string();
+            if !ORIGINS.iter().any(|o| from.starts_with(o)) {
+                return;
+            }
+            let (b, p) = (b.clone(), p.clone());
+            // off the window's thread: a call may wait (saving a name, the clipboard)
+            std::thread::spawn(move || {
+                let _ = p.send_event(Do::Run(reply(&b, &p, request.body())));
+            });
+        })
+        .build(&window)
+        .context("couldn't open the window (is Microsoft Edge WebView2 installed?)")?;
+
+    let p = proxy.clone();
+    backend.on_request(move || {
+        let _ = p.send_event(Do::Front);
+    });
+
+    let mut viewers: HashMap<WindowId, (Window, WebView)> = HashMap::new();
+    event_loop.run(move |event, target, flow| {
+        *flow = ControlFlow::Wait;
+        match event {
+            Event::UserEvent(Do::Run(js)) => {
+                let _ = main_view.evaluate_script(&js);
+            }
+            Event::UserEvent(Do::Front) => {
+                window.set_minimized(false);
+                window.set_visible(true);
+                window.set_focus();
+            }
+            Event::UserEvent(Do::View { title, url }) => match open_viewer(target, &mut context, &title, &url) {
+                Ok((w, v)) => {
+                    viewers.insert(w.id(), (w, v));
+                }
+                Err(e) => tracing::warn!("couldn't open the viewer: {e:#}"),
+            },
+            Event::WindowEvent {
+                window_id,
+                event: WindowEvent::CloseRequested,
+                ..
+            } => {
+                if window_id == window.id() {
+                    // end now, even if a capture thread is busy: frees the port for an update
+                    std::process::exit(0);
+                }
+                viewers.remove(&window_id);
+            }
+            _ => {}
+        }
+    })
+}
+
+fn open_viewer(
+    target: &tao::event_loop::EventLoopWindowTarget<Do>,
+    context: &mut WebContext,
+    title: &str,
+    url: &str,
+) -> Result<(Window, WebView)> {
+    let window = WindowBuilder::new()
+        .with_title(title)
+        .with_inner_size(LogicalSize::new(1280.0, 760.0))
+        .with_min_inner_size(LogicalSize::new(640.0, 400.0))
+        .with_window_icon(icon())
+        .build(target)?;
+    let view = WebViewBuilder::new_with_web_context(context)
+        .with_url(url)
+        .with_new_window_req_handler(|_, _| wry::NewWindowResponse::Deny)
+        .build(&window)?;
+    Ok((window, view))
+}
+
+#[cfg(windows)]
+fn icon() -> Option<tao::window::Icon> {
+    use tao::platform::windows::IconExtWindows;
+    tao::window::Icon::from_resource(1, None).ok() // put in the exe by build.rs
+}
+
+#[cfg(not(windows))]
+fn icon() -> Option<tao::window::Icon> {
+    None // a Mac app's icon comes from its bundle
+}
+
+/// One call from the page, answered as the script that settles its promise.
+fn reply(b: &Backend, p: &EventLoopProxy<Do>, message: &str) -> String {
+    let (id, result) = match serde_json::from_str::<Value>(message) {
+        Ok(m) => {
+            let args = m["args"].as_array().cloned().unwrap_or_default();
+            (
+                m["id"].as_u64().unwrap_or(0),
+                call(b, p, m["name"].as_str().unwrap_or(""), &args),
+            )
+        }
+        Err(_) => (0, Err("bad call".to_owned())),
+    };
+    let (ok, value) = match result {
+        Ok(v) => (true, v),
+        Err(e) => (false, Value::String(e)),
+    };
+    format!("window.__pixshareReply({id}, {ok}, {value})")
+}
+
+/// The window's api, by the same names as the Python version's `Api` class.
+fn call(b: &Backend, p: &EventLoopProxy<Do>, name: &str, args: &[Value]) -> Result<Value, String> {
+    let text = |i: usize| args.get(i).and_then(Value::as_str).unwrap_or("").to_owned();
+    let flag = |i: usize| args.get(i).and_then(Value::as_bool).unwrap_or(false);
+    Ok(match name {
+        "state" => {
+            let mut s = b.state();
+            s["version"] = json!(env!("CARGO_PKG_VERSION"));
+            s["update"] = Value::Null;
+            s["updated"] = json!(false);
+            s
+        }
+        "answer" => {
+            b.answer(&text(0), flag(1));
+            Value::Null
+        }
+        "stop_viewer" => {
+            b.stop_viewer(&text(0));
+            Value::Null
+        }
+        "rename" => json!(b.rename(&text(0))),
+        "set_hidden" => json!(b.set_hidden(flag(0))),
+        "copy_my_link" => {
+            let me = &b.state()["me"];
+            let url = format!("http://{}:{}/view", me["ip"].as_str().unwrap_or(""), me["port"]);
+            copy(&url);
+            json!(url)
+        }
+        "copy_phone_link" => match peer(b, &text(0)) {
+            Some((_, url)) => {
+                copy(&url);
+                json!(url)
+            }
+            None => Value::Null,
+        },
+        "view" => match peer(b, &text(0)) {
+            Some((pc, url)) => {
+                let url = format!("{url}?name={}", encode(&b.name()));
+                p.send_event(Do::View {
+                    title: format!("{pc} · PixShare"),
+                    url,
+                })
+                .map_err(|_| "closing")?;
+                json!(true)
+            }
+            None => json!(false),
+        },
+        // coming in the next steps; until then the page shows nothing for them
+        "install_update" | "hide_marks" | "stop_control" | "open_review" => Value::Null,
+        "fix_firewall" => json!(false),
+        "save_picture" | "review_image" | "save_review" => Value::Null,
+        _ => return Err(format!("PixShare has no \"{name}\"")),
+    })
+}
+
+/// A PC from the list: its name and viewer address.
+fn peer(b: &Backend, id: &str) -> Option<(String, String)> {
+    let state = b.state();
+    let p = state["peers"].as_array()?.iter().find(|p| p["id"] == id)?;
+    Some((
+        p["name"].as_str()?.to_owned(),
+        format!("http://{}:{}/view", p["ip"].as_str()?, p["port"]),
+    ))
+}
+
+fn copy(text: &str) {
+    if let Err(e) = arboard::Clipboard::new().and_then(|mut c| c.set_text(text)) {
+        tracing::warn!("couldn't copy to the clipboard: {e}");
+    }
+}
+
+/// Percent-encodes a name for a link's query.
+fn encode(s: &str) -> String {
+    s.bytes()
+        .map(|c| match c {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => (c as char).to_string(),
+            _ => format!("%{c:02X}"),
+        })
+        .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn names_are_safe_in_links() {
+        assert_eq!(encode("Kamal's PC & co"), "Kamal%27s%20PC%20%26%20co");
+        assert_eq!(encode("කමල්"), "%E0%B6%9A%E0%B6%B8%E0%B6%BD%E0%B7%8A");
+    }
+
+    #[test]
+    fn the_page_is_the_python_versions() {
+        assert!(
+            PAGE.contains("pywebviewready"),
+            "the window waits for this event to start"
+        );
+    }
+}

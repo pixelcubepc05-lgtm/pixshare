@@ -11,3 +11,4 @@ pub mod keyframe;
 pub mod server;
 pub mod settings;
 pub mod video;
+pub mod window;

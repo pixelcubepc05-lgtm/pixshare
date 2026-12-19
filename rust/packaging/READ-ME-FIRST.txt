@@ -5,13 +5,13 @@ This is a test copy of the new PixShare. It is NOT the office release:
 office PCs keep using PixShare 1.0.x until version 2.0 is finished.
 
 What works in this test copy (Windows):
+  * The PixShare window (same design), with the Allow / Deny box,
+    the list of office PCs, your name, and your link.
   * Others in the office view your screen in their browser, after you allow them.
   * Each viewer picks their own quality (up to 4K, up to 60 fps).
   * Hide your screen: viewers see only a blur.
 
 What is not in it yet:
-  * The PixShare window. For now a black console window asks you instead:
-      "Kamal wants to view your screen. Allow? Type y or n, then Enter"
   * Sound, drawing on the screen, Send picture, remote control, updates.
   * Mac screen capture.
 
@@ -21,8 +21,7 @@ How to try it on your own PC (no firewall question):
         .\PixShare-test.exe --port 47810 --host 127.0.0.1
   2. Double-click PixShare-test.exe (or run the command above).
   3. Open the "On this PC" address it shows in your browser and ask to view.
-  4. In the console, type  y  and press Enter.
-  Type  h + Enter  to hide/show your screen, q + Enter to quit.
+  4. Click Allow in the PixShare window.
 
 How to let another PC view it:
   Run it normally (double-click). Windows Firewall asks once: allow it.
