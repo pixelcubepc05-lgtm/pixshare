@@ -26,7 +26,15 @@ async def main():
                     pass
                 await asyncio.sleep(0.5)
             check(page is not None, f"the window opened ({page and page['url']})")
-            if not page: return
+            if not page:
+                try:
+                    print("DevTools list:", await (await http.get("http://127.0.0.1:9333/json")).text())
+                except aiohttp.ClientError as e:
+                    print("DevTools port not answering:", e)
+                print("app still running:", app.poll() is None)
+                app.kill(); time.sleep(1)
+                print("app log:", open(os.path.join(shots, "app.log"), errors="replace").read()[-1500:])
+                return
             async with http.ws_connect(page["webSocketDebuggerUrl"], max_msg_size=0) as ws:
                 n = 0
                 async def cdp(method, **params):

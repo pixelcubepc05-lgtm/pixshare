@@ -239,7 +239,7 @@ fn self_test(exe: &Path) -> Result<()> {
 }
 
 /// Starts the (new) exe a moment after this one has closed; it waits for the port too.
-fn restart(exe: &Path) {
+fn restart(#[cfg_attr(not(windows), allow(unused_variables))] exe: &Path) {
     let mut c = Command::new("cmd");
     #[cfg(windows)]
     {
