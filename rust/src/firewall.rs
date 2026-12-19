@@ -94,7 +94,10 @@ fn strings(a: &[&str]) -> Vec<String> {
 
 /// Needs admin. 0 when every rule is in place.
 pub fn apply(exe: &Path, port: u16, private_network: bool) -> i32 {
-    let failed = rule_commands(exe, port).iter().filter(|c| !ok(c)).count();
+    let commands = rule_commands(exe, port);
+    // the first one clears old rules; netsh calls it a failure when there were none (a new PC), so it doesn't count
+    let _ = ok(&commands[0]);
+    let failed = commands[1..].iter().filter(|c| !ok(c)).count();
     if private_network {
         ok(&strings(&[
             "powershell",
