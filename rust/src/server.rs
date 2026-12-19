@@ -11,12 +11,14 @@ use axum::extract::{Query, State};
 use axum::http::StatusCode;
 use axum::response::{Html, IntoResponse, Json, Response};
 use axum::routing::{get, post};
+use rtc::ice::mdns::MulticastDnsMode;
 use rtc::interceptor::{Registry, Slot};
 use rtc::media::Sample;
 use rtc::media_stream::MediaStreamTrack;
 use rtc::peer_connection::configuration::RTCConfigurationBuilder;
 use rtc::peer_connection::configuration::interceptor_registry::register_default_interceptors;
 use rtc::peer_connection::configuration::media_engine::{MIME_TYPE_H264, MediaEngine};
+use rtc::peer_connection::configuration::setting_engine::SettingEngineBuilder;
 use rtc::peer_connection::sdp::RTCSessionDescription;
 use rtc::rtp_transceiver::rtp_sender::{
     RTCPFeedback, RTCRtpCodec, RTCRtpCodecParameters, RTCRtpCodingParameters, RTCRtpEncodingParameters, RtpCodecKind,
@@ -196,7 +198,13 @@ async fn connect(app: &Arc<App>, sdp: String, name: String) -> anyhow::Result<se
         gathered: gathered_tx,
         connected: connected.clone(),
     });
+    let mut settings = SettingEngineBuilder::new();
+    if app.args.host.is_loopback() {
+        // development and tests: no mDNS socket on the real network, so Windows Firewall never asks
+        settings = settings.with_multicast_dns_mode(MulticastDnsMode::Disabled);
+    }
     let pc = PeerConnectionBuilder::new()
+        .with_setting_engine(settings.build())
         .with_configuration(RTCConfigurationBuilder::new().build()) // LAN only: no outside STUN servers
         .with_media_engine(media)
         .with_interceptor_registry(registry)

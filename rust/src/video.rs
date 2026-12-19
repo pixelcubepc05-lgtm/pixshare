@@ -13,7 +13,7 @@ use fast_image_resize::{
     images::{Image, ImageRef},
 };
 use openh264::OpenH264API;
-use openh264::encoder::{BitRate, Encoder, EncoderConfig, FrameRate, UsageType};
+use openh264::encoder::{BitRate, Complexity, Encoder, EncoderConfig, FrameRate, UsageType};
 use openh264::formats::{BgraSliceU8, YUVBuffer};
 use tokio::sync::broadcast;
 
@@ -154,10 +154,20 @@ fn scale(resizer: &mut Resizer, frame: &Frame, w: usize, h: usize, out: &mut Vec
 }
 
 fn new_encoder(fps: u32, w: usize, h: usize) -> anyhow::Result<Encoder> {
-    // ~0.1 bit per pixel per frame: sharp text at 1080p30 is about 6 Mbit/s, fine on an office network
+    // About 0.1 bit per pixel per frame: sharp text at 1080p30 is about 6 Mbit/s, fine on an office network.
     let bps = ((w * h) as f64 * fps as f64 * 0.1).clamp(1.5e6, 20e6) as u32;
+    // Measured on scrolling text (bench_encode_scrolling_text, every frame encoded, none skipped):
+    // * OpenH264's screen-content mode: 75 ms per 1080p frame, too slow.
+    // * Camera mode, low complexity, one slice: 31 ms; one slice can't use more than one core.
+    // * Plus size-limited slices on 4 threads: 14 ms at 1080p, 25 ms at 1440p, 55 ms at 4K (~18 fps on
+    //   heavy scrolling; a hardware encoder will cover 4K). More threads gained nothing.
+    // Small slices also fit in one network packet each.
+    // Frame skipping stays off: with it on, the encoder dropped 83 of 90 frames to hold the bitrate.
     let config = EncoderConfig::new()
-        .usage_type(UsageType::ScreenContentRealTime)
+        .usage_type(UsageType::CameraVideoRealTime)
+        .complexity(Complexity::Low)
+        .num_threads(4)
+        .max_slice_len(1100)
         .bitrate(BitRate::from_bps(bps))
         .max_frame_rate(FrameRate::from_hz(fps as f32))
         .skip_frames(false);
@@ -167,6 +177,54 @@ fn new_encoder(fps: u32, w: usize, h: usize) -> anyhow::Result<Encoder> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Hard content: a page of "text" (random dark marks on white) scrolling up 7 rows a frame, like reading a
+    /// document. Every frame changes everywhere and the details are tiny: the worst ordinary case for screen sharing.
+    /// Run: cargo test --release bench_ -- --ignored --nocapture
+    #[test]
+    #[ignore]
+    fn bench_encode_scrolling_text() {
+        for &(w, h, fps) in &[
+            (1920usize, 1080usize, 30u32),
+            (1920, 1080, 60),
+            (2560, 1440, 30),
+            (3840, 2160, 30),
+        ] {
+            let page_h = h * 3;
+            let mut seed = 12345u32;
+            let mut page = vec![255u8; w * page_h * 4];
+            for y in (0..page_h).filter(|y| y % 18 < 11) {
+                for x in 40..w - 40 {
+                    seed = seed.wrapping_mul(1664525).wrapping_add(1013904223);
+                    if seed >> 29 == 0 {
+                        let i = (y * w + x) * 4;
+                        page[i..i + 3].copy_from_slice(&[30, 30, 30]);
+                    }
+                }
+            }
+            let mut enc = new_encoder(fps, w, h).unwrap();
+            let mut skipped = 0;
+            let mut yuv = YUVBuffer::new(w, h);
+            let (frames, mut bytes) = (90usize, 0usize);
+            let start = Instant::now();
+            for i in 0..frames {
+                let top = (i * 7) % (page_h - h);
+                yuv.read_bgra8(BgraSliceU8::new(&page[top * w * 4..(top + h) * w * 4], (w, h)));
+                let out = enc.encode(&yuv).unwrap();
+                if matches!(out.frame_type(), openh264::encoder::FrameType::Skip) {
+                    skipped += 1;
+                }
+                bytes += out.to_vec().len();
+            }
+            let ms = start.elapsed().as_secs_f64() * 1000.0 / frames as f64;
+            let budget = 1000.0 / fps as f64;
+            println!(
+                "{w}x{h}@{fps}: {ms:.1} ms per frame (budget {budget:.1}) -> {}  {:.1} Mbit/s, {skipped}/{frames} skipped",
+                if ms < budget { "keeps up" } else { "TOO SLOW" },
+                bytes as f64 * 8.0 * fps as f64 / frames as f64 / 1e6
+            );
+        }
+    }
 
     #[test]
     fn sizes_are_capped_and_even() {

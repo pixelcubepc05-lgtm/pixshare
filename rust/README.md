@@ -5,19 +5,24 @@ Python version (v1.x) until this one matches it feature for feature and passes t
 
 ## Why Rust
 
-| | Python v1 | Rust v2 (measured) |
+Measured on this repo's benchmark (`cargo test --release bench_ -- --ignored --nocapture`): a page of text
+scrolling every frame, every frame encoded (none skipped). Ordinary screens change far less.
+
+| | Python v1 (x264) | Rust v2 (OpenH264, 4 threads, slices) |
 |---|---|---|
 | App size | ~60 MB | 6 MB |
-| CPU, 1080p30 moving picture | ~160% of one core (encoder alone) | ~75% of one core (capture + encode + send) |
-| CPU, ordinary desktop | | ~19% of one core |
+| 1080p30, scrolling text | 10.5 ms per frame, 63 ms CPU | 15 ms per frame |
+| 1080p60 / 1440p30 | keeps up | keeps up |
+| 4K30, scrolling text | keeps up (31 ms) | ~18 fps (55 ms); hardware encoder planned |
+| Ordinary desktop, 1080p | | ~19% of one core |
 | Start-up | several seconds (unpacks Python) | instant |
 | "Failed to load Python DLL" class of errors | possible | impossible (one native exe) |
 
 ## Design
 
 ```
-capture (DXGI Desktop Duplication / ScreenCaptureKit)
-   -> scale (fast_image_resize) -> H.264 (OpenH264, screen-content mode)
+capture (DXGI Desktop Duplication; Mac: ScreenCaptureKit, planned)
+   -> scale (fast_image_resize) -> H.264 (OpenH264, sliced on 4 threads)
    -> broadcast to every viewer's WebRTC track (webrtc-rs)
 HTTP (axum): /view /offer /bye /status /settings ... same routes and replies as v1
 ```
@@ -34,7 +39,8 @@ HTTP (axum): /view /offer /bye /status /settings ... same routes and replies as 
 
 * Nothing is shown to anyone until the owner clicks **Allow**. The `--auto-allow` switch used by automated tests
   exists only in builds with the `test-hooks` feature; CI fails if a release build has it.
-* Local development and tests listen on `127.0.0.1` only, so they never create Windows Firewall rules.
+* Local development and tests listen on `127.0.0.1` only and turn WebRTC's mDNS off, so they open no socket on the
+  real network and never create Windows Firewall rules.
 * CI runs `cargo fmt`, `clippy -D warnings`, unit tests, an end-to-end WebRTC viewer test and `cargo audit` on
   Windows, Apple-Silicon Mac and Intel Mac.
 

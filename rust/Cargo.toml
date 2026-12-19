@@ -31,9 +31,6 @@ test-hooks = []
 [target.'cfg(windows)'.dependencies]
 windows-capture = "2"
 
-[target.'cfg(target_os = "macos")'.dependencies]
-screencapturekit = "12"
-
 [profile.release]
 lto = "thin"
 codegen-units = 1
