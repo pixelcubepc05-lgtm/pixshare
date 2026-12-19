@@ -45,7 +45,13 @@ jobs:
       - name: Release build has no test switches
         run: |
           exe=target/release/pixshare; [ -f "$exe.exe" ] && exe="$exe.exe"
-          if "$exe" --help | grep -q -- --auto-allow; then echo "--auto-allow must not exist in release builds"; exit 1; fi
+          "$exe" --help > help.txt
+          # the installer, the Fix button and old updaters call these: they must exist (and prove --help printed)
+          for flag in --port --name --firewall --private-network --firewall-remove; do
+            grep -q -- "$flag" help.txt || { echo "missing $flag"; cat help.txt; exit 1; }
+          done
+          if grep -q -- --auto-allow help.txt; then echo "--auto-allow must not exist in release builds"; exit 1; fi
+          "$exe" --self-test && echo "self-test passed"
           ls -l "$exe"
 
       # A test download for trying the new version by hand (GitHub > Actions > this run > Artifacts).
@@ -75,6 +81,23 @@ jobs:
           "$exe" --host 127.0.0.1 --port 47813 --name "CI PC" --auto-allow --test-pattern --no-window > server.log 2>&1 &
           sleep 3
           python tests/e2e_view.py http://127.0.0.1:47813 --min-fps 15 || { tail -40 server.log; exit 1; }
+
+      - name: The window (driven from inside its page) and the self-updater
+        if: runner.os == 'Windows'
+        run: |
+          python tests/window_test.py target/release/pixshare.exe tests/e2e_view.py "$RUNNER_TEMP"
+          PIXSHARE_VERSION=2.0.0-beta.1 cargo build --release --features test-hooks --target-dir target/update-test
+          python tests/update_test.py target/update-test/release/pixshare.exe
+
+      - name: Firewall rules are set and removed (GitHub runners are admin; never a desk PC)
+        if: runner.os == 'Windows'
+        run: |
+          exe="$(cygpath -w "$PWD/target/release/pixshare.exe")"
+          rules() { MSYS_NO_PATHCONV=1 netsh advfirewall firewall show rule name=all dir=in verbose | grep -ic "target.release.pixshare.exe" || true; }
+          "$exe" --firewall --port 47800
+          n=$(rules); echo "rules for this exe: $n"; [ "$n" -eq 3 ] || { echo "want 3 rules (TCP, UDP, block on public)"; exit 1; }
+          "$exe" --firewall-remove
+          n=$(rules); echo "after removing: $n"; [ "$n" -eq 0 ] || exit 1
 
       - name: Old and new PCs find each other (discovery with a Python-format beacon)
         # Mac runners refuse broadcasts to 255.255.255.255 ("No route to host"); the Python app sends the same way.

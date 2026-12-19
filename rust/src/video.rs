@@ -285,6 +285,16 @@ fn scale(
     Ok(())
 }
 
+/// For `--self-test`: one picture through the scaler and the H.264 encoder.
+pub fn self_test() -> anyhow::Result<()> {
+    let mut frame = Frame::default();
+    capture::Capturer::grab(&mut capture::TestPattern::default(), &mut frame)?;
+    let mut p = Pipeline::new(DEFAULT_QUALITY, Instant::now());
+    let data = p.encode(&mut Resizer::new(), &frame, false, true)?;
+    anyhow::ensure!(data.is_some_and(|d| d.len() > 100), "the encoder gave no picture");
+    Ok(())
+}
+
 fn new_encoder(fps: u32, w: usize, h: usize) -> anyhow::Result<Encoder> {
     // About 0.1 bit per pixel per frame: sharp text at 1080p30 is about 6 Mbit/s, fine on an office network.
     let bps = ((w * h) as f64 * fps as f64 * 0.1).clamp(1.5e6, 20e6) as u32;

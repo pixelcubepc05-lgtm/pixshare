@@ -6,9 +6,13 @@
 pub mod backend;
 pub mod capture;
 pub mod discovery;
+pub mod firewall;
 pub mod guard;
 pub mod keyframe;
 pub mod server;
 pub mod settings;
+pub mod updater;
 pub mod video;
+#[cfg(windows)]
+pub mod win;
 pub mod window;

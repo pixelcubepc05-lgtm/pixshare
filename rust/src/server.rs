@@ -46,10 +46,23 @@ const KEYFRAME_GAP: Duration = Duration::from_millis(500);
 /// Starts PixShare's network side on its own threads and returns at once. The window (or a test) keeps the
 /// returned `Backend` to read the state and answer requests. If the port is taken, the backend still comes back,
 /// with the error in its state for the window to show.
+/// After an update the old copy may still be closing and holding the port: wait for it a little.
+fn bind(host: std::net::IpAddr, port: u16) -> std::io::Result<std::net::TcpListener> {
+    let give_up = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    loop {
+        match std::net::TcpListener::bind((host, port)) {
+            Err(e) if e.kind() == std::io::ErrorKind::AddrInUse && std::time::Instant::now() < give_up => {
+                std::thread::sleep(std::time::Duration::from_millis(250));
+            }
+            other => return other,
+        }
+    }
+}
+
 pub fn start(config: Config) -> anyhow::Result<Backend> {
     let backend = Backend::new(config)?;
     let cfg = backend.config().clone();
-    let listener = match std::net::TcpListener::bind((cfg.host, cfg.port)) {
+    let listener = match bind(cfg.host, cfg.port) {
         Ok(l) => l,
         Err(e) => {
             backend.set_error(format!("Port {} is busy. Is PixShare already open? ({e})", cfg.port));

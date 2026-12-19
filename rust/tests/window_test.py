@@ -10,8 +10,9 @@ def check(ok, what):
     if not ok: fails.append(what)
 
 async def main():
-    env = dict(os.environ, WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS="--remote-debugging-port=9333")
-    app = subprocess.Popen([exe, "--host", "127.0.0.1", "--port", "47813", "--name", "Window Test", "--test-pattern"],
+    env = dict(os.environ, WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS="--remote-debugging-port=9333",
+               APPDATA=shots)  # never the real settings or web view folder
+    app = subprocess.Popen([exe, "--host", "127.0.0.1", "--port", "47815", "--name", "Window Test", "--test-pattern"],
                            env=env, stdout=subprocess.DEVNULL, stderr=open(os.path.join(shots, "app.log"), "w"))
     try:
         async with aiohttp.ClientSession() as http:
@@ -41,14 +42,14 @@ async def main():
                 s = await js("window.pywebview.api.state()")
                 check(isinstance(s, dict) and s["me"]["name"] == "Window Test", "the page talks to the app (state)")
                 check(await js("document.getElementById('meName').textContent") == "Window Test", "the window shows this PC's name")
-                check(await js("document.getElementById('verCard').textContent") == "PixShare v2.0.0-dev", "the window shows the version")
+                check(await js("document.getElementById('verCard').textContent") == "PixShare (from source)", "the window shows it is a source build (never updates)")
                 check(await js("window.pywebview.api.nope().then(()=>'no', e=>'refused')") == "refused", "unknown calls are refused")
                 left = await js("location.href='https://example.com'; new Promise(r=>setTimeout(()=>r(location.href),1500))")
                 check(left is not None and "pixshare" in left, f"the window can't be sent to another website ({left})")
                 shot = await cdp("Page.captureScreenshot")
                 open(os.path.join(shots, "window_idle.png"), "wb").write(base64.b64decode(shot["data"]))
 
-                v = await asyncio.create_subprocess_exec(sys.executable, viewer, "http://127.0.0.1:47813", "--seconds", "3",
+                v = await asyncio.create_subprocess_exec(sys.executable, viewer, "http://127.0.0.1:47815", "--seconds", "3",
                                                          stdout=asyncio.subprocess.PIPE)
                 shown = False
                 for _ in range(40):
@@ -67,5 +68,6 @@ async def main():
     finally:
         app.kill()
     print("\nALL PASSED" if not fails else f"\n{len(fails)} FAILED")
+    sys.exit(1 if fails else 0)
 
 asyncio.run(main())

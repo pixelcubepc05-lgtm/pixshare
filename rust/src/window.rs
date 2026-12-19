@@ -7,6 +7,7 @@
 
 use std::borrow::Cow;
 use std::collections::HashMap;
+use std::sync::{Arc, Mutex};
 
 use anyhow::{Context, Result};
 use serde_json::{Value, json};
@@ -18,6 +19,38 @@ use wry::http::{Request, Response, header};
 use wry::{WebContext, WebView, WebViewBuilder};
 
 use crate::backend::Backend;
+use crate::updater::Updater;
+
+/// What the window's buttons reach.
+#[derive(Clone)]
+pub struct App {
+    pub backend: Backend,
+    pub updater: Updater,
+    /// the firewall bar: `{rules, public}` on the installed Windows app, else null
+    firewall: Arc<Mutex<Value>>,
+}
+
+impl App {
+    pub fn new(backend: Backend, updater: Updater) -> Self {
+        let app = Self {
+            backend,
+            updater,
+            firewall: Arc::default(),
+        };
+        // only the installed app (a release) checks: a test copy's rules would never match its path
+        if cfg!(windows) && crate::updater::VERSION != "dev" {
+            let a = app.clone();
+            std::thread::spawn(move || a.check_firewall());
+        }
+        app
+    }
+
+    fn check_firewall(&self) {
+        if let Ok(exe) = std::env::current_exe() {
+            *self.firewall.lock().unwrap() = crate::firewall::state(&exe);
+        }
+    }
+}
 
 const PAGE: &str = include_str!("../../pixshare_ui.html");
 const ORIGINS: [&str; 2] = ["http://pixshare.localhost", "pixshare://localhost"]; // Windows, Mac
@@ -47,10 +80,13 @@ enum Do {
     View { title: String, url: String },
 }
 
-pub fn run(backend: Backend) -> Result<()> {
+/// Opens the window and runs until it is closed. `self_test`: invisible, and the process ends with 0 as soon as
+/// the page has started and called the app (the updater's proof that a new copy works).
+pub fn run(app: App, self_test: bool) -> Result<()> {
     let event_loop = EventLoopBuilder::<Do>::with_user_event().build();
     let proxy = event_loop.create_proxy();
     let window = WindowBuilder::new()
+        .with_visible(!self_test)
         .with_title("PixShare")
         .with_inner_size(LogicalSize::new(1060.0, 700.0))
         .with_min_inner_size(LogicalSize::new(780.0, 520.0))
@@ -59,9 +95,13 @@ pub fn run(backend: Backend) -> Result<()> {
     // never in the picture viewers see (a viewer's own name and requests stay private)
     window.set_content_protection(true);
 
-    let data = crate::settings::file().and_then(|f| f.parent().map(|d| d.join("webview2")));
+    let data = if self_test {
+        Some(std::env::temp_dir().join(format!("pixshare-self-test-{}", std::process::id())))
+    } else {
+        crate::settings::file().and_then(|f| f.parent().map(|d| d.join("webview2")))
+    };
     let mut context = WebContext::new(data);
-    let (b, p) = (backend.clone(), proxy.clone());
+    let (a, p) = (app.clone(), proxy.clone());
     let main_view = WebViewBuilder::new_with_web_context(&mut context)
         .with_custom_protocol("pixshare".into(), |_, _| {
             Response::builder()
@@ -78,17 +118,20 @@ pub fn run(backend: Backend) -> Result<()> {
             if !ORIGINS.iter().any(|o| from.starts_with(o)) {
                 return;
             }
-            let (b, p) = (b.clone(), p.clone());
-            // off the window's thread: a call may wait (saving a name, the clipboard)
+            if self_test {
+                std::process::exit(0); // the page is up and talking to the app
+            }
+            let (a, p) = (a.clone(), p.clone());
+            // off the window's thread: a call may wait (saving a name, the clipboard, the firewall prompt)
             std::thread::spawn(move || {
-                let _ = p.send_event(Do::Run(reply(&b, &p, request.body())));
+                let _ = p.send_event(Do::Run(reply(&a, &p, request.body())));
             });
         })
         .build(&window)
         .context("couldn't open the window (is Microsoft Edge WebView2 installed?)")?;
 
     let p = proxy.clone();
-    backend.on_request(move || {
+    app.backend.on_request(move || {
         let _ = p.send_event(Do::Front);
     });
 
@@ -157,13 +200,13 @@ fn icon() -> Option<tao::window::Icon> {
 }
 
 /// One call from the page, answered as the script that settles its promise.
-fn reply(b: &Backend, p: &EventLoopProxy<Do>, message: &str) -> String {
+fn reply(a: &App, p: &EventLoopProxy<Do>, message: &str) -> String {
     let (id, result) = match serde_json::from_str::<Value>(message) {
         Ok(m) => {
             let args = m["args"].as_array().cloned().unwrap_or_default();
             (
                 m["id"].as_u64().unwrap_or(0),
-                call(b, p, m["name"].as_str().unwrap_or(""), &args),
+                call(a, p, m["name"].as_str().unwrap_or(""), &args),
             )
         }
         Err(_) => (0, Err("bad call".to_owned())),
@@ -176,15 +219,17 @@ fn reply(b: &Backend, p: &EventLoopProxy<Do>, message: &str) -> String {
 }
 
 /// The window's api, by the same names as the Python version's `Api` class.
-fn call(b: &Backend, p: &EventLoopProxy<Do>, name: &str, args: &[Value]) -> Result<Value, String> {
+fn call(a: &App, p: &EventLoopProxy<Do>, name: &str, args: &[Value]) -> Result<Value, String> {
+    let b = &a.backend;
     let text = |i: usize| args.get(i).and_then(Value::as_str).unwrap_or("").to_owned();
     let flag = |i: usize| args.get(i).and_then(Value::as_bool).unwrap_or(false);
     Ok(match name {
         "state" => {
             let mut s = b.state();
-            s["version"] = json!(env!("CARGO_PKG_VERSION"));
-            s["update"] = Value::Null;
-            s["updated"] = json!(false);
+            if let (Some(s), Value::Object(u)) = (s.as_object_mut(), a.updater.state()) {
+                s.extend(u);
+            }
+            s["firewall"] = a.firewall.lock().unwrap().clone();
             s
         }
         "answer" => {
@@ -222,12 +267,32 @@ fn call(b: &Backend, p: &EventLoopProxy<Do>, name: &str, args: &[Value]) -> Resu
             }
             None => json!(false),
         },
+        "install_update" => {
+            // the new copy is checked and in place: end this one so it can take the port
+            a.updater.install(|| std::process::exit(0));
+            Value::Null
+        }
+        "fix_firewall" => json!(fix_firewall(a)),
         // coming in the next steps; until then the page shows nothing for them
-        "install_update" | "hide_marks" | "stop_control" | "open_review" => Value::Null,
-        "fix_firewall" => json!(false),
+        "hide_marks" | "stop_control" | "open_review" => Value::Null,
         "save_picture" | "review_image" | "save_review" => Value::Null,
         _ => return Err(format!("PixShare has no \"{name}\"")),
     })
+}
+
+/// Windows asks for admin once, then PixShare's firewall rules are set (and a Public network made Private).
+#[cfg(windows)]
+fn fix_firewall(a: &App) -> bool {
+    let Ok(exe) = std::env::current_exe() else { return false };
+    let public = a.firewall.lock().unwrap()["public"] == true;
+    let ok = crate::firewall::fix_elevated(&exe, a.backend.port(), public);
+    a.check_firewall();
+    ok
+}
+
+#[cfg(not(windows))]
+fn fix_firewall(_: &App) -> bool {
+    false
 }
 
 /// A PC from the list: its name and viewer address.

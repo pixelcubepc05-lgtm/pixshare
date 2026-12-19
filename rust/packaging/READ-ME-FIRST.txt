@@ -12,7 +12,8 @@ What works in this test copy (Windows):
   * Hide your screen: viewers see only a blur.
 
 What is not in it yet:
-  * Sound, drawing on the screen, Send picture, remote control, updates.
+  * Sound, drawing on the screen, Send picture, remote control.
+  * Updates: this test copy never updates itself (only real releases do).
   * Mac screen capture.
 
 How to try it on your own PC (no firewall question):
