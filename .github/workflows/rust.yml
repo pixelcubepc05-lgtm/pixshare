@@ -60,6 +60,14 @@ jobs:
           sleep 3
           python tests/e2e_view.py http://127.0.0.1:47813 --min-fps 15 || { tail -40 server.log; exit 1; }
 
+      - name: Old and new PCs find each other (discovery with a Python-format beacon)
+        run: |
+          exe=target/release/pixshare; [ -f "$exe.exe" ] && exe="$exe.exe"
+          # 0.0.0.0 on purpose: discovery only runs on the real network. GitHub runners only, never a desk PC.
+          "$exe" --host 0.0.0.0 --port 47800 --name "CI PC" --test-pattern > disc.log 2>&1 &
+          sleep 3
+          python tests/discovery_interop.py http://127.0.0.1:47800 || { tail -40 disc.log; exit 1; }
+
       - name: Dependency audit (known security problems)
         if: matrix.os == 'windows-latest'
         run: |

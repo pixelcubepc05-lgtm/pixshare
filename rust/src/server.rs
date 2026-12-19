@@ -1,13 +1,14 @@
-//! The LAN side: the viewer page and the WebRTC handshake, wire-compatible with the Python PixShare
-//! (same routes, JSON fields and status codes), so old and new PCs work together during the rollout.
+//! The office-network side: the viewer page, view requests and the WebRTC connection to each viewer.
+//! Wire-compatible with the Python PixShare (same routes, JSON fields and status codes), so old and new PCs work
+//! together while the office updates.
 
 use std::collections::HashMap;
 use std::net::{IpAddr, SocketAddr};
 use std::sync::Arc;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use axum::Router;
-use axum::extract::{Query, State};
+use axum::extract::{ConnectInfo, Query, State};
 use axum::http::StatusCode;
 use axum::response::{Html, IntoResponse, Json, Response};
 use axum::routing::{get, post};
@@ -25,7 +26,7 @@ use rtc::rtp_transceiver::rtp_sender::{
 };
 use serde::Deserialize;
 use serde_json::json;
-use tokio::sync::{Mutex, Notify, mpsc};
+use tokio::sync::{Notify, broadcast, mpsc, watch};
 use webrtc::media_stream::Track;
 use webrtc::media_stream::track_local::static_sample::TrackLocalStaticSample;
 use webrtc::media_stream::track_local::{TrackLocal, TrackLocalEvent};
@@ -33,48 +34,74 @@ use webrtc::peer_connection::{
     PeerConnection, PeerConnectionBuilder, PeerConnectionEventHandler, RTCIceGatheringState, RTCPeerConnectionState,
 };
 
-use crate::Args;
-use crate::video::Video;
+use crate::backend::{Backend, Config, Kind, Viewer, random_hex};
+use crate::discovery;
+use crate::settings::clean_name;
+use crate::video::{DEFAULT_QUALITY, Quality, Video};
 
 const VIEWER_HTML: &str = include_str!("../../viewer.html");
+/// Key frames asked for by a viewer (lost packets) are sent at most this often.
+const KEYFRAME_GAP: Duration = Duration::from_millis(500);
 
-struct Viewer {
-    name: String,
-    pc: Arc<dyn PeerConnection>,
+/// Starts PixShare's network side on its own threads and returns at once. The window (or a test) keeps the
+/// returned `Backend` to read the state and answer requests. If the port is taken, the backend still comes back,
+/// with the error in its state for the window to show.
+pub fn start(config: Config) -> anyhow::Result<Backend> {
+    let backend = Backend::new(config)?;
+    let cfg = backend.config().clone();
+    let listener = match std::net::TcpListener::bind((cfg.host, cfg.port)) {
+        Ok(l) => l,
+        Err(e) => {
+            backend.set_error(format!("Port {} is busy. Is PixShare already open? ({e})", cfg.port));
+            return Ok(backend);
+        }
+    };
+    listener.set_nonblocking(true)?;
+    backend.set_port(listener.local_addr()?.port());
+    let runtime = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(4)
+        .thread_name("pixshare-net")
+        .enable_all()
+        .build()?;
+    backend.set_runtime(runtime.handle().clone());
+    let b = backend.clone();
+    std::thread::Builder::new()
+        .name("pixshare-server".into())
+        .spawn(move || {
+            runtime.block_on(async move {
+                if let Err(e) = serve(b.clone(), listener).await {
+                    b.set_error(format!("The network side stopped: {e:#}"));
+                }
+            })
+        })?;
+    backend.start_discovery();
+    Ok(backend)
 }
 
-struct App {
-    args: Args,
-    owner: String,
-    video: Video,
-    viewers: Mutex<HashMap<String, Viewer>>,
-}
-
-pub async fn serve(args: Args, video: Video) -> anyhow::Result<()> {
-    let owner = args.name.clone().unwrap_or_else(|| "PixShare".into());
-    let addr = SocketAddr::new(args.host, args.port);
-    let app = Arc::new(App {
-        args,
-        owner,
-        video,
-        viewers: Mutex::default(),
-    });
+async fn serve(backend: Backend, listener: std::net::TcpListener) -> anyhow::Result<()> {
     let router = Router::new()
         .route("/view", get(view_page))
         .route("/offer", post(offer))
         .route("/bye", post(bye))
         .route("/status", get(status))
         .route("/settings", post(settings))
-        .with_state(app);
-    let listener = tokio::net::TcpListener::bind(addr).await?;
-    tracing::info!("PixShare listening on http://{addr}/view");
-    axum::serve(listener, router).await?;
+        .route("/control", post(control))
+        .route("/control/stop", post(control_stop));
+    // test builds only: lets automated tests on the same PC read what the owner's window would show
+    #[cfg(feature = "test-hooks")]
+    let router = router.route("/test/state", get(test_state));
+    let router = router
+        .layer(axum::middleware::from_fn(crate::guard::guard))
+        .with_state(backend.clone());
+    let listener = tokio::net::TcpListener::from_std(listener)?;
+    tracing::info!("PixShare listening on {}", backend.url());
+    axum::serve(listener, router.into_make_service_with_connect_info::<SocketAddr>()).await?;
     Ok(())
 }
 
-async fn view_page(State(app): State<Arc<App>>) -> Html<String> {
+async fn view_page(State(b): State<Backend>) -> Html<String> {
     // the owner's name goes inside a <script>: JSON-encoded, with "<" escaped so it can't close the tag
-    let owner = serde_json::to_string(&app.owner)
+    let owner = serde_json::to_string(&b.name())
         .unwrap_or_default()
         .replace('<', "\\u003c");
     Html(VIEWER_HTML.replace("/*OWNER*/\"\"", &owner))
@@ -86,25 +113,28 @@ struct Offer {
     #[serde(rename = "type")]
     kind: String,
     #[serde(default)]
-    name: String,
+    name: Option<String>,
 }
 
-fn error(status: StatusCode, reason: &str) -> Response {
-    (status, Json(json!({ "error": reason }))).into_response()
+fn refused(reason: &str) -> Response {
+    (StatusCode::FORBIDDEN, Json(json!({ "error": reason }))).into_response()
 }
 
-async fn offer(State(app): State<Arc<App>>, body: String) -> Response {
+async fn offer(State(b): State<Backend>, ConnectInfo(peer): ConnectInfo<SocketAddr>, body: String) -> Response {
     let Ok(o) = serde_json::from_str::<Offer>(&body) else {
         return (StatusCode::BAD_REQUEST, "bad offer").into_response();
     };
     if o.kind != "offer" {
         return (StatusCode::BAD_REQUEST, "bad offer").into_response();
     }
-    if !auto_allow(&app.args) {
-        return error(StatusCode::FORBIDDEN, "denied"); // the Allow box comes in the next milestone
+    let name = clean_name(o.name.as_deref().unwrap_or(""));
+    let name = if name.is_empty() { "Someone".to_owned() } else { name };
+    let ip = peer.ip().to_canonical();
+    // nothing about this screen is sent before the owner says yes
+    if let Err(why) = b.ask(&name, ip, Kind::View).await {
+        return refused(why.as_str());
     }
-    let name = clean_name(&o.name);
-    match connect(&app, o.sdp, name).await {
+    match connect(&b, o.sdp, name, ip).await {
         Ok(answer) => Json(answer).into_response(),
         Err(e) => {
             tracing::warn!("connection failed: {e:#}");
@@ -113,26 +143,9 @@ async fn offer(State(app): State<Arc<App>>, body: String) -> Response {
     }
 }
 
-#[cfg(feature = "test-hooks")]
-fn auto_allow(args: &Args) -> bool {
-    args.auto_allow
-}
-
-#[cfg(not(feature = "test-hooks"))]
-fn auto_allow(_: &Args) -> bool {
-    false
-}
-
-/// Names come from the network: one short line only (same rule as the Python version).
-pub fn clean_name(value: &str) -> String {
-    let joined = value.split_whitespace().collect::<Vec<_>>().join(" ");
-    let name: String = joined.chars().take(40).collect();
-    if name.is_empty() { "Someone".into() } else { name }
-}
-
 struct Events {
     vid: String,
-    app: Arc<App>,
+    backend: Backend,
     gathered: mpsc::Sender<()>,
     /// Pictures are sent only after this: packets sent before the encryption is set up are thrown away.
     connected: Arc<Notify>,
@@ -151,18 +164,17 @@ impl PeerConnectionEventHandler for Events {
             self.connected.notify_one();
         }
         if matches!(state, RTCPeerConnectionState::Failed | RTCPeerConnectionState::Closed) {
-            drop_viewer(&self.app, &self.vid).await;
+            self.backend.drop_viewer(&self.vid).await;
         }
     }
 }
 
-async fn connect(app: &Arc<App>, sdp: String, name: String) -> anyhow::Result<serde_json::Value> {
-    let vid = random_hex(8);
-    let codec = RTCRtpCodec {
+fn h264() -> RTCRtpCodec {
+    RTCRtpCodec {
         mime_type: MIME_TYPE_H264.to_owned(),
         clock_rate: 90000,
         channels: 0,
-        // Constrained Baseline: what openh264 makes, and what every browser (Safari and iPhone too) decodes
+        // Constrained Baseline: what OpenH264 makes, and what every browser (Safari and iPhone too) decodes
         sdp_fmtp_line: "level-asymmetry-allowed=1;packetization-mode=1;profile-level-id=42e01f".to_owned(),
         // "nack pli": the browser may ask for a key frame when it loses the picture (handled in keyframe.rs)
         rtcp_feedback: vec![
@@ -179,11 +191,15 @@ async fn connect(app: &Arc<App>, sdp: String, name: String) -> anyhow::Result<se
                 parameter: "fir".into(),
             },
         ],
-    };
+    }
+}
+
+async fn connect(b: &Backend, sdp: String, name: String, ip: IpAddr) -> anyhow::Result<serde_json::Value> {
+    let vid = random_hex(8); // also the viewer's secret for /bye, /settings and /status
     let mut media = MediaEngine::default();
     media.register_codec(
         RTCRtpCodecParameters {
-            rtp_codec: codec.clone(),
+            rtp_codec: h264(),
             payload_type: 102,
         },
         RtpCodecKind::Video,
@@ -194,23 +210,25 @@ async fn connect(app: &Arc<App>, sdp: String, name: String) -> anyhow::Result<se
     let connected = Arc::new(Notify::new());
     let events = Arc::new(Events {
         vid: vid.clone(),
-        app: app.clone(),
+        backend: b.clone(),
         gathered: gathered_tx,
         connected: connected.clone(),
     });
+    let host = b.config().host;
     let mut settings = SettingEngineBuilder::new();
-    if app.args.host.is_loopback() {
+    if host.is_loopback() {
         // development and tests: no mDNS socket on the real network, so Windows Firewall never asks
         settings = settings.with_multicast_dns_mode(MulticastDnsMode::Disabled);
     }
+    let udp_ip = if host.is_loopback() { host } else { discovery::lan_ip() };
     let pc = PeerConnectionBuilder::new()
         .with_setting_engine(settings.build())
-        .with_configuration(RTCConfigurationBuilder::new().build()) // LAN only: no outside STUN servers
+        .with_configuration(RTCConfigurationBuilder::new().build()) // office network only: no outside STUN servers
         .with_media_engine(media)
         .with_interceptor_registry(registry)
         .with_handler(events)
         .with_runtime(webrtc::runtime::default_runtime().ok_or_else(|| anyhow::anyhow!("no async runtime"))?)
-        .with_udp_addrs(vec![format!("{}:0", udp_ip(app.args.host))])
+        .with_udp_addrs(vec![format!("{udp_ip}:0")])
         .build()
         .await?;
     let pc: Arc<dyn PeerConnection> = Arc::new(pc);
@@ -227,22 +245,20 @@ async fn connect(app: &Arc<App>, sdp: String, name: String) -> anyhow::Result<se
                     ssrc: Some(rand::random()),
                     ..Default::default()
                 },
-                codec,
+                codec: h264(),
                 ..Default::default()
             }],
         ),
     )?);
     let sender = pc.add_track(track.clone() as Arc<dyn TrackLocal>).await?;
-
     pc.set_remote_description(RTCSessionDescription::offer(sdp)?).await?;
     let answer = pc.create_answer(None).await?;
     pc.set_local_description(answer).await?;
-    let _ = tokio::time::timeout(std::time::Duration::from_secs(5), gathered.recv()).await;
+    let _ = tokio::time::timeout(Duration::from_secs(5), gathered.recv()).await;
     let local = pc
         .local_description()
         .await
         .ok_or_else(|| anyhow::anyhow!("no answer"))?;
-
     let payload_type = sender
         .get_parameters()
         .await?
@@ -252,71 +268,75 @@ async fn connect(app: &Arc<App>, sdp: String, name: String) -> anyhow::Result<se
         .map(|c| c.payload_type)
         .ok_or_else(|| anyhow::anyhow!("the viewer doesn't accept H.264"))?;
     let ssrc = *track.ssrcs().await.first().ok_or_else(|| anyhow::anyhow!("no ssrc"))?;
-    let video = app.video.clone();
-    let duration = video.frame_duration();
-    let requests = track.clone();
-    let asker = video.clone();
-    tokio::spawn(async move {
-        // the browser asks again for a key frame when it loses the picture
-        while let Some(event) = requests.poll().await {
-            let TrackLocalEvent::OnRtcpPacket(packets) = event else {
-                continue;
-            };
-            if packets.iter().any(|p| crate::keyframe::is_request(p.as_ref())) {
-                asker.request_keyframe();
-            }
-        }
-    });
-    tokio::spawn(async move {
-        if tokio::time::timeout(std::time::Duration::from_secs(20), connected.notified())
-            .await
-            .is_err()
-        {
-            return; // never connected
-        }
-        let mut pictures = video.subscribe();
-        loop {
-            match pictures.recv().await {
-                Ok(data) => {
-                    let sample = Sample {
-                        data,
-                        duration,
-                        ..Sample::new(Instant::now())
-                    };
-                    if track
-                        .sample_writer(ssrc, payload_type)
-                        .write_sample(&sample)
-                        .await
-                        .is_err()
-                    {
-                        break;
-                    }
-                }
-                Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => continue,
-                Err(_) => break,
-            }
-        }
-    });
 
-    app.viewers.lock().await.insert(vid.clone(), Viewer { name, pc });
-    let (w, h) = *app.video.screen.lock().unwrap();
+    let (quality_tx, quality_rx) = watch::channel(DEFAULT_QUALITY);
+    b.add_viewer(
+        vid.clone(),
+        Viewer {
+            name,
+            ip,
+            since: Instant::now(),
+            pc,
+            quality: quality_tx,
+        },
+    );
+    let video = b.video().clone();
+    tokio::spawn(async move {
+        if tokio::time::timeout(Duration::from_secs(20), connected.notified())
+            .await
+            .is_ok()
+        {
+            send_pictures(video, track, ssrc, payload_type, quality_rx).await;
+        }
+    });
+    let (w, h) = b.video().screen_size();
     Ok(json!({ "sdp": local.sdp, "type": "answer", "vid": vid, "screen": [w, h] }))
 }
 
-/// The address WebRTC video goes out on: the office network address, or loopback in development.
-fn udp_ip(host: IpAddr) -> IpAddr {
-    if host.is_loopback() {
-        host
-    } else {
-        lan_ip().unwrap_or(host)
+/// One viewer's pictures, at the quality they chose, until they leave.
+async fn send_pictures(
+    video: Video,
+    track: Arc<TrackLocalStaticSample>,
+    ssrc: u32,
+    payload_type: u8,
+    mut quality: watch::Receiver<Quality>,
+) {
+    let mut q = *quality.borrow_and_update();
+    let mut pictures = video.subscribe(q);
+    let mut last_key = Instant::now();
+    loop {
+        tokio::select! {
+            changed = quality.changed() => {
+                if changed.is_err() {
+                    break; // the viewer was dropped
+                }
+                q = *quality.borrow_and_update();
+                pictures = video.subscribe(q); // starts with a key frame
+            }
+            event = track.poll() => match event {
+                Some(TrackLocalEvent::OnRtcpPacket(packets)) => {
+                    // the browser lost the picture and asks for a whole one
+                    if packets.iter().any(|p| crate::keyframe::is_request(p.as_ref())) && last_key.elapsed() >= KEYFRAME_GAP {
+                        video.request_keyframe(q);
+                        last_key = Instant::now();
+                    }
+                }
+                Some(_) => {}
+                None => break, // connection closed
+            },
+            picture = pictures.recv() => match picture {
+                Ok(data) => {
+                    let sample = Sample { data, duration: q.frame_duration(), ..Sample::new(Instant::now()) };
+                    if track.sample_writer(ssrc, payload_type).write_sample(&sample).await.is_err() {
+                        break;
+                    }
+                }
+                // this viewer fell behind and missed pictures: the next ones need a key frame to make sense
+                Err(broadcast::error::RecvError::Lagged(_)) => video.request_keyframe(q),
+                Err(broadcast::error::RecvError::Closed) => break,
+            },
+        }
     }
-}
-
-/// This PC's address on the office network: the one the default route uses (no packet is sent).
-pub fn lan_ip() -> Option<IpAddr> {
-    let s = std::net::UdpSocket::bind("0.0.0.0:0").ok()?;
-    s.connect("10.255.255.255:1").ok()?;
-    s.local_addr().ok().map(|a| a.ip())
 }
 
 #[derive(Deserialize)]
@@ -325,49 +345,49 @@ struct VidQuery {
     vid: String,
 }
 
-async fn drop_viewer(app: &App, vid: &str) {
-    let v = app.viewers.lock().await.remove(vid);
-    if let Some(v) = v {
-        tracing::info!("{} stopped viewing", v.name);
-        let _ = v.pc.close().await;
-    }
-}
-
-async fn bye(State(app): State<Arc<App>>, Query(q): Query<VidQuery>) -> &'static str {
-    drop_viewer(&app, &q.vid).await;
+async fn bye(State(b): State<Backend>, Query(q): Query<VidQuery>) -> &'static str {
+    b.drop_viewer(&q.vid).await;
     "ok"
 }
 
-async fn status(State(app): State<Arc<App>>, Query(q): Query<VidQuery>) -> Response {
-    if !app.viewers.lock().await.contains_key(&q.vid) {
+async fn status(State(b): State<Backend>, Query(q): Query<VidQuery>) -> Response {
+    if !b.is_viewing(&q.vid) {
         return (StatusCode::FORBIDDEN, "not viewing").into_response();
     }
-    Json(json!({ "hidden": false, "control": "off" })).into_response()
+    Json(json!({ "hidden": b.video().hidden(), "control": "off" })).into_response()
 }
 
-async fn settings(State(app): State<Arc<App>>, Query(q): Query<HashMap<String, String>>) -> Response {
-    // quality and fps per viewer arrive with the core milestone; accept and echo for now
-    let vid = q.get("vid").cloned().unwrap_or_default();
-    if !app.viewers.lock().await.contains_key(&vid) {
-        return (StatusCode::BAD_REQUEST, "bad settings").into_response();
+async fn settings(State(b): State<Backend>, Query(q): Query<HashMap<String, String>>) -> Response {
+    // The viewer's secret vid is the key, so one viewer can't change another's stream.
+    let num = |k: &str| q.get(k).and_then(|v| v.parse().ok());
+    let quality = num("height")
+        .zip(num("fps"))
+        .and_then(|(h, f)| Quality::new(h as usize, f));
+    let vid = q.get("vid").map(String::as_str).unwrap_or("");
+    match quality {
+        Some(quality) if b.set_quality(vid, quality) => {
+            Json(json!({ "height": quality.height, "fps": quality.fps })).into_response()
+        }
+        _ => (StatusCode::BAD_REQUEST, "bad settings").into_response(),
     }
-    let height: u32 = q.get("height").and_then(|v| v.parse().ok()).unwrap_or(1080);
-    let fps: u32 = q.get("fps").and_then(|v| v.parse().ok()).unwrap_or(30);
-    Json(json!({ "height": height, "fps": fps })).into_response()
 }
 
-fn random_hex(bytes: usize) -> String {
-    (0..bytes).map(|_| format!("{:02x}", rand::random::<u8>())).collect()
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn names_are_one_short_line() {
-        assert_eq!(clean_name("  Nimal \n\t Perera "), "Nimal Perera");
-        assert_eq!(clean_name(""), "Someone");
-        assert_eq!(clean_name(&"x".repeat(100)).chars().count(), 40);
+/// Remote control arrives in a later milestone; until then it is refused the way a PC without it refuses it.
+async fn control(State(b): State<Backend>, Query(q): Query<VidQuery>) -> Response {
+    if !b.is_viewing(&q.vid) {
+        return (StatusCode::FORBIDDEN, "not viewing").into_response();
     }
+    (StatusCode::NOT_IMPLEMENTED, Json(json!({ "error": "unsupported" }))).into_response()
+}
+
+#[cfg(feature = "test-hooks")]
+async fn test_state(State(b): State<Backend>, ConnectInfo(peer): ConnectInfo<SocketAddr>) -> Response {
+    if !peer.ip().is_loopback() {
+        return (StatusCode::FORBIDDEN, "this PC only").into_response();
+    }
+    Json(b.state()).into_response()
+}
+
+async fn control_stop() -> Json<serde_json::Value> {
+    Json(json!({ "ok": true }))
 }

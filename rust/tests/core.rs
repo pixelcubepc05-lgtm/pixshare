@@ -1,0 +1,366 @@
+//! The owner's side end to end: a real server on 127.0.0.1 (no firewall rule needed), requests over HTTP, and the
+//! owner's answers through the same `Backend` methods the window calls.
+
+use std::net::{IpAddr, Ipv4Addr};
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+use pixshare::backend::{Backend, Config};
+use rtc::ice::mdns::MulticastDnsMode;
+use rtc::interceptor::Registry;
+use rtc::peer_connection::configuration::RTCConfigurationBuilder;
+use rtc::peer_connection::configuration::interceptor_registry::register_default_interceptors;
+use rtc::peer_connection::configuration::media_engine::{MIME_TYPE_H264, MediaEngine};
+use rtc::peer_connection::configuration::setting_engine::SettingEngineBuilder;
+use rtc::peer_connection::sdp::RTCSessionDescription;
+use rtc::rtp_transceiver::rtp_sender::{RTCRtpCodec, RTCRtpCodecParameters, RtpCodecKind};
+use rtc::rtp_transceiver::{RTCRtpTransceiverDirection, RTCRtpTransceiverInit};
+use serde_json::{Value, json};
+use tokio::sync::mpsc;
+use webrtc::peer_connection::{
+    PeerConnection, PeerConnectionBuilder, PeerConnectionEventHandler, RTCIceGatheringState, RTCPeerConnectionState,
+};
+
+const LOCAL: IpAddr = IpAddr::V4(Ipv4Addr::LOCALHOST);
+
+fn start(ask_secs: f64) -> (Backend, String) {
+    let mut c = Config::new(0, LOCAL);
+    c.name = Some("Owner </script> PC".into());
+    c.test_pattern = true;
+    c.ask_timeout = Duration::from_secs_f64(ask_secs);
+    c.cooldown = Duration::from_millis(1500);
+    let b = pixshare::server::start(c).unwrap();
+    assert!(b.state()["error"].is_null(), "{}", b.state()["error"]);
+    let base = format!("http://127.0.0.1:{}", b.port());
+    (b, base)
+}
+
+async fn post_offer(base: &str, body: Value) -> (u16, Value) {
+    let r = reqwest::Client::new()
+        .post(format!("{base}/offer"))
+        .json(&body)
+        .send()
+        .await
+        .unwrap();
+    let status = r.status().as_u16();
+    let text = r.text().await.unwrap();
+    (status, serde_json::from_str(&text).unwrap_or(Value::String(text)))
+}
+
+fn dummy_offer(name: &str) -> Value {
+    json!({ "sdp": "v=0", "type": "offer", "name": name })
+}
+
+/// Waits until the owner's window would show a request, and returns it.
+async fn wait_for_request(b: &Backend) -> Value {
+    let start = Instant::now();
+    loop {
+        if let Some(r) = b.state()["requests"].as_array().and_then(|r| r.first().cloned()) {
+            return r;
+        }
+        assert!(start.elapsed() < Duration::from_secs(5), "no request appeared");
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+}
+
+#[tokio::test]
+async fn deny_refuses_and_then_asks_them_to_wait() {
+    let (b, base) = start(10.0);
+    let asking = tokio::spawn({
+        let base = base.clone();
+        async move { post_offer(&base, dummy_offer("  Nimal \n Perera ")).await }
+    });
+    let r = wait_for_request(&b).await;
+    assert_eq!(r["name"], "Nimal Perera", "names are cleaned to one line");
+    assert_eq!(r["kind"], "view");
+    assert_eq!(r["ip"], "127.0.0.1");
+    assert!(r["pc"].is_null(), "no PixShare PC announces from this address");
+    assert!(r["left"].as_u64().unwrap() <= 10);
+    b.answer(r["rid"].as_str().unwrap(), false);
+    assert_eq!(asking.await.unwrap(), (403, json!({ "error": "denied" })));
+    assert!(b.state()["requests"].as_array().unwrap().is_empty());
+
+    // straight after a No, the same address must wait (no box appears)
+    assert_eq!(
+        post_offer(&base, dummy_offer("again")).await,
+        (403, json!({ "error": "wait" }))
+    );
+    assert!(b.state()["requests"].as_array().unwrap().is_empty());
+    tokio::time::sleep(Duration::from_millis(1700)).await;
+    let again = tokio::spawn({
+        let base = base.clone();
+        async move { post_offer(&base, dummy_offer("later")).await }
+    });
+    let r = wait_for_request(&b).await;
+    assert_eq!(r["name"], "later", "after the pause they may ask again");
+    b.answer(r["rid"].as_str().unwrap(), false);
+    assert_eq!(again.await.unwrap().0, 403);
+}
+
+#[tokio::test]
+async fn one_request_per_address_at_a_time() {
+    let (b, base) = start(10.0);
+    let first = tokio::spawn({
+        let base = base.clone();
+        async move { post_offer(&base, dummy_offer("first")).await }
+    });
+    let r = wait_for_request(&b).await;
+    assert_eq!(
+        post_offer(&base, dummy_offer("second")).await,
+        (403, json!({ "error": "wait" }))
+    );
+    assert_eq!(
+        b.state()["requests"].as_array().unwrap().len(),
+        1,
+        "only one box on screen"
+    );
+    b.answer(r["rid"].as_str().unwrap(), false);
+    assert_eq!(first.await.unwrap().0, 403);
+}
+
+#[tokio::test]
+async fn no_answer_is_a_no() {
+    let (b, base) = start(0.8);
+    assert_eq!(
+        post_offer(&base, dummy_offer("x")).await,
+        (403, json!({ "error": "timeout" }))
+    );
+    assert!(b.state()["requests"].as_array().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn giving_up_takes_the_box_away_without_a_pause() {
+    let (b, base) = start(10.0);
+    let client = reqwest::Client::builder()
+        .timeout(Duration::from_millis(600))
+        .build()
+        .unwrap();
+    let gave_up = client
+        .post(format!("{base}/offer"))
+        .json(&dummy_offer("impatient"))
+        .send()
+        .await;
+    assert!(gave_up.is_err(), "the client gave up");
+    let start = Instant::now();
+    while !b.state()["requests"].as_array().unwrap().is_empty() {
+        assert!(
+            start.elapsed() < Duration::from_secs(3),
+            "the box stayed after the asker left"
+        );
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    // giving up is not a No: they can ask again at once
+    let again = tokio::spawn({
+        let base = base.clone();
+        async move { post_offer(&base, dummy_offer("again")).await }
+    });
+    let r = wait_for_request(&b).await;
+    b.answer(r["rid"].as_str().unwrap(), false);
+    assert_eq!(again.await.unwrap(), (403, json!({ "error": "denied" })));
+}
+
+#[tokio::test]
+async fn other_websites_are_refused_and_pages_are_locked_down() {
+    let (b, base) = start(10.0);
+    let http = reqwest::Client::new();
+    let r = http
+        .post(format!("{base}/offer"))
+        .header("Origin", "http://evil.example")
+        .json(&dummy_offer("x"))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(r.status().as_u16(), 403);
+    assert_eq!(r.text().await.unwrap(), "wrong origin");
+    assert!(
+        b.state()["requests"].as_array().unwrap().is_empty(),
+        "no box for a forged request"
+    );
+
+    let page = http.get(format!("{base}/view")).send().await.unwrap();
+    for (h, v) in [
+        ("x-frame-options", "DENY"),
+        ("x-content-type-options", "nosniff"),
+        ("cache-control", "no-store"),
+        ("referrer-policy", "no-referrer"),
+        ("content-security-policy", "frame-ancestors 'none'"),
+    ] {
+        assert_eq!(page.headers()[h], v, "{h}");
+    }
+    let html = page.text().await.unwrap();
+    assert!(
+        html.contains(r#"const OWNER = "Owner \u003c/script> PC";"#),
+        "owner name is escaped inside <script>"
+    );
+    assert!(!html.contains("Owner </script> PC"));
+
+    assert_eq!(post_offer(&base, json!({ "nonsense": 1 })).await.0, 400);
+    assert_eq!(post_offer(&base, json!({ "sdp": "x", "type": "answer" })).await.0, 400);
+    for path in ["/status?vid=nobody", "/status"] {
+        assert_eq!(
+            http.get(format!("{base}{path}"))
+                .send()
+                .await
+                .unwrap()
+                .status()
+                .as_u16(),
+            403
+        );
+    }
+    let s = http
+        .post(format!("{base}/settings?vid=nobody&height=1080&fps=30"))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(s.status().as_u16(), 400, "a stranger can't change anyone's stream");
+}
+
+struct Client(mpsc::Sender<()>, mpsc::Sender<RTCPeerConnectionState>);
+
+#[async_trait::async_trait]
+impl PeerConnectionEventHandler for Client {
+    async fn on_ice_gathering_state_change(&self, state: RTCIceGatheringState) {
+        if state == RTCIceGatheringState::Complete {
+            let _ = self.0.try_send(());
+        }
+    }
+    async fn on_connection_state_change(&self, state: RTCPeerConnectionState) {
+        let _ = self.1.try_send(state);
+    }
+}
+
+/// A WebRTC viewer, like the browser's: receive-only video.
+async fn viewer() -> (Arc<dyn PeerConnection>, String, mpsc::Receiver<RTCPeerConnectionState>) {
+    let mut media = MediaEngine::default();
+    let codec = RTCRtpCodec {
+        mime_type: MIME_TYPE_H264.into(),
+        clock_rate: 90000,
+        channels: 0,
+        sdp_fmtp_line: "level-asymmetry-allowed=1;packetization-mode=1;profile-level-id=42e01f".into(),
+        rtcp_feedback: vec![],
+    };
+    media
+        .register_codec(
+            RTCRtpCodecParameters {
+                rtp_codec: codec,
+                payload_type: 102,
+            },
+            RtpCodecKind::Video,
+        )
+        .unwrap();
+    let registry = register_default_interceptors(Registry::new(), &mut media).unwrap();
+    let (gathered_tx, mut gathered) = mpsc::channel(1);
+    let (state_tx, state) = mpsc::channel(16);
+    let pc = PeerConnectionBuilder::new()
+        .with_setting_engine(
+            SettingEngineBuilder::new()
+                .with_multicast_dns_mode(MulticastDnsMode::Disabled)
+                .build(),
+        )
+        .with_configuration(RTCConfigurationBuilder::new().build())
+        .with_media_engine(media)
+        .with_interceptor_registry(registry)
+        .with_handler(Arc::new(Client(gathered_tx, state_tx)))
+        .with_runtime(webrtc::runtime::default_runtime().unwrap())
+        .with_udp_addrs(vec!["127.0.0.1:0"])
+        .build()
+        .await
+        .unwrap();
+    let pc: Arc<dyn PeerConnection> = Arc::new(pc);
+    let init = RTCRtpTransceiverInit {
+        direction: RTCRtpTransceiverDirection::Recvonly,
+        ..Default::default()
+    };
+    pc.add_transceiver_from_kind(RtpCodecKind::Video, Some(init))
+        .await
+        .unwrap();
+    let offer = pc.create_offer(None).await.unwrap();
+    pc.set_local_description(offer).await.unwrap();
+    tokio::time::timeout(Duration::from_secs(5), gathered.recv())
+        .await
+        .unwrap();
+    let sdp = pc.local_description().await.unwrap().sdp;
+    (pc, sdp, state)
+}
+
+#[tokio::test]
+async fn an_allowed_viewer_watches_changes_quality_and_leaves() {
+    let (b, base) = start(10.0);
+    let (pc, sdp, mut states) = viewer().await;
+    let asking = tokio::spawn({
+        let base = base.clone();
+        async move { post_offer(&base, json!({ "sdp": sdp, "type": "offer", "name": "Kamal" })).await }
+    });
+    let r = wait_for_request(&b).await;
+    b.answer(r["rid"].as_str().unwrap(), true);
+    let (status, answer) = asking.await.unwrap();
+    assert_eq!(status, 200, "{answer}");
+    let vid = answer["vid"].as_str().unwrap().to_owned();
+    assert_eq!(vid.len(), 16);
+    assert_eq!(answer["type"], "answer");
+    pc.set_remote_description(RTCSessionDescription::answer(answer["sdp"].as_str().unwrap().into()).unwrap())
+        .await
+        .unwrap();
+    let connected = tokio::time::timeout(Duration::from_secs(10), async {
+        while let Some(s) = states.recv().await {
+            if s == RTCPeerConnectionState::Connected {
+                return true;
+            }
+        }
+        false
+    })
+    .await;
+    assert_eq!(connected, Ok(true), "the viewer connected");
+
+    let viewers = b.state()["viewers"].clone();
+    assert_eq!(viewers.as_array().unwrap().len(), 1);
+    assert_eq!(viewers[0]["name"], "Kamal");
+    assert_eq!(viewers[0]["vid"], vid.as_str());
+
+    let http = reqwest::Client::new();
+    let get = |path: String| http.get(format!("{base}{path}")).send();
+    let st: Value = get(format!("/status?vid={vid}")).await.unwrap().json().await.unwrap();
+    assert_eq!(st, json!({ "hidden": false, "control": "off" }));
+    b.set_hidden(true);
+    let st: Value = get(format!("/status?vid={vid}")).await.unwrap().json().await.unwrap();
+    assert_eq!(st["hidden"], true, "the viewer page learns the screen is hidden");
+    b.set_hidden(false);
+
+    let post = |path: String| http.post(format!("{base}{path}")).send();
+    let ok = post(format!("/settings?vid={vid}&height=720&fps=15")).await.unwrap();
+    assert_eq!(ok.status().as_u16(), 200);
+    assert_eq!(ok.json::<Value>().await.unwrap(), json!({ "height": 720, "fps": 15 }));
+    for bad in ["height=721&fps=15", "height=720&fps=1000", "height=x&fps=15", "fps=15"] {
+        let r = post(format!("/settings?vid={vid}&{bad}")).await.unwrap();
+        assert_eq!(r.status().as_u16(), 400, "{bad}");
+    }
+    assert_eq!(
+        post(format!("/control?vid={vid}")).await.unwrap().status().as_u16(),
+        501
+    );
+
+    assert_eq!(post(format!("/bye?vid={vid}")).await.unwrap().status().as_u16(), 200);
+    assert!(b.state()["viewers"].as_array().unwrap().is_empty());
+    assert_eq!(get(format!("/status?vid={vid}")).await.unwrap().status().as_u16(), 403);
+    pc.close().await.unwrap();
+}
+
+#[tokio::test]
+async fn the_owner_can_stop_a_viewer() {
+    let (b, base) = start(10.0);
+    let (_pc, sdp, _states) = viewer().await;
+    let asking = tokio::spawn({
+        let base = base.clone();
+        async move { post_offer(&base, json!({ "sdp": sdp, "type": "offer", "name": "Ruwan" })).await }
+    });
+    let r = wait_for_request(&b).await;
+    b.answer(r["rid"].as_str().unwrap(), true);
+    let (_, answer) = asking.await.unwrap();
+    let vid = answer["vid"].as_str().unwrap();
+    b.stop_viewer(vid);
+    let start = Instant::now();
+    while b.is_viewing(vid) {
+        assert!(start.elapsed() < Duration::from_secs(3), "the viewer wasn't stopped");
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+}
