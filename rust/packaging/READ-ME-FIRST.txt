@@ -20,12 +20,14 @@ How to try it on your own PC (no firewall question):
      Or keep it open and start the test copy on another port from PowerShell:
         .\PixShare-test.exe --port 47810 --host 127.0.0.1
   2. Double-click PixShare-test.exe (or run the command above).
-  3. Open the "On this PC" address it shows in your browser and ask to view.
+  3. In your browser open  http://localhost:47800/view
+     (or http://localhost:47810/view with the command above) and ask to view.
   4. Click Allow in the PixShare window.
 
 How to let another PC view it:
   Run it normally (double-click). Windows Firewall asks once: allow it.
-  The other PC opens the "Others open" address in its browser.
+  The other PC opens the link shown in your PixShare window, or clicks
+  your PC in its own PixShare list.
 
 Windows may say "Windows protected your PC" (no publisher signature yet):
 click "More info" > "Run anyway".
