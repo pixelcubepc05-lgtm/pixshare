@@ -6,6 +6,8 @@
 
 use std::collections::HashMap;
 use std::net::{IpAddr, SocketAddr};
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
@@ -37,6 +39,8 @@ pub struct Config {
     pub cooldown: Duration,
     /// Tests only: answer every request with Allow. Only builds with the `test-hooks` feature can set it.
     pub auto_allow: bool,
+    /// Where review pictures go. None: Pictures\PixShare Reviews. Tests use a folder of their own.
+    pub reviews_dir: Option<PathBuf>,
 }
 
 impl Config {
@@ -50,6 +54,7 @@ impl Config {
             ask_timeout: ASK_SECONDS,
             cooldown: COOLDOWN,
             auto_allow: false,
+            reviews_dir: None,
         }
     }
 }
@@ -74,6 +79,29 @@ pub struct Viewer {
     pub since: Instant,
     pub pc: Arc<dyn PeerConnection>,
     pub quality: watch::Sender<Quality>,
+    pub marks: Marks,
+}
+
+/// What a viewer has drawn on this screen.
+#[derive(Default)]
+pub struct Marks {
+    pub layer: Option<Arc<crate::marks::Layer>>,
+    /// numbered notes: `{"n": 1, "text": "..."}`
+    pub comments: Vec<Value>,
+    /// the owner turned this viewer's marks off
+    pub hidden: bool,
+}
+
+/// A finished picture: this screen at full resolution with a viewer's marks, saved as a PNG.
+struct Review {
+    fid: String,
+    name: String,
+    ip: IpAddr,
+    at: Instant,
+    comments: Vec<Value>,
+    path: PathBuf,
+    /// the owner saved it (Save picture), rather than the viewer sending it
+    mine: bool,
 }
 
 struct Peer {
@@ -91,6 +119,7 @@ struct State {
     viewers: HashMap<String, Viewer>,
     cooldown: HashMap<IpAddr, Instant>,
     error: Option<String>,
+    reviews: Vec<Review>,
 }
 
 pub(crate) struct Inner {
@@ -101,6 +130,8 @@ pub(crate) struct Inner {
     pub sound: crate::sound::Sound,
     state: Mutex<State>,
     on_request: Mutex<Option<Arc<dyn Fn() + Send + Sync>>>,
+    /// the marks layer window has been made (so hiding the last marks must reach it)
+    overlay_used: AtomicBool,
     port: Mutex<u16>,
     runtime: Mutex<Option<tokio::runtime::Handle>>,
 }
@@ -170,6 +201,7 @@ impl Backend {
                 ..Default::default()
             }),
             on_request: Mutex::default(),
+            overlay_used: AtomicBool::new(false),
             port: Mutex::new(port),
             runtime: Mutex::default(),
         })))
@@ -219,6 +251,11 @@ impl Backend {
     /// The window sets this to pop itself to the front when someone asks.
     pub fn on_request(&self, f: impl Fn() + Send + Sync + 'static) {
         *self.0.on_request.lock().unwrap() = Some(Arc::new(f));
+    }
+
+    /// Brings the owner's window to the front.
+    pub fn notify_owner(&self) {
+        self.notify();
     }
 
     fn notify(&self) {
@@ -305,8 +342,128 @@ impl Backend {
         let v = self.lock().viewers.remove(vid);
         if let Some(v) = v {
             tracing::info!("{} stopped viewing", v.name);
+            if v.marks.layer.is_some() {
+                self.show_marks(); // their marks leave with them
+            }
             let _ = v.pc.close().await;
         }
+    }
+
+    /// A viewer's new marks. `None` if they aren't watching, else whether the owner has hidden their marks
+    /// and whether the marks show inside the video (old Windows can't keep the layer out of capture).
+    pub fn set_marks(
+        &self,
+        vid: &str,
+        layer: Option<crate::marks::Layer>,
+        comments: Vec<Value>,
+    ) -> Option<(bool, bool)> {
+        let hidden = {
+            let mut s = self.lock();
+            let v = s.viewers.get_mut(vid)?;
+            v.marks.layer = layer.map(Arc::new);
+            v.marks.comments = comments;
+            v.marks.hidden
+        };
+        Some((hidden, self.show_marks()))
+    }
+
+    /// The see-through layer on this screen shows every visible viewer's marks. Returns whether it is in the video.
+    fn show_marks(&self) -> bool {
+        if self.0.config.test_pattern {
+            return false; // tests: never draw on the real screen
+        }
+        let layers: Vec<_> = self
+            .lock()
+            .viewers
+            .values()
+            .filter(|v| !v.marks.hidden)
+            .filter_map(|v| v.marks.layer.clone())
+            .collect();
+        if layers.is_empty() && !self.0.overlay_used.load(Ordering::Relaxed) {
+            return false; // nothing to show and nothing shown yet: no layer window needed
+        }
+        self.0.overlay_used.store(true, Ordering::Relaxed);
+        let refs: Vec<&crate::marks::Layer> = layers.iter().map(|l| l.as_ref()).collect();
+        #[cfg(windows)]
+        return !crate::win::overlay::show(crate::marks::stack(&refs));
+        #[cfg(not(windows))]
+        {
+            let _ = refs;
+            false
+        }
+    }
+
+    /// This screen at full resolution with viewer `vid`'s marks, saved as a PNG (and their notes as a .txt).
+    /// Returns the picture's id. `mine`: the owner saved it.
+    pub fn make_review(&self, vid: &str, mine: bool) -> anyhow::Result<String> {
+        let (name, ip, layer, comments) = {
+            let s = self.lock();
+            let v = s.viewers.get(vid).ok_or_else(|| anyhow::anyhow!("not viewing"))?;
+            (v.name.clone(), v.ip, v.marks.layer.clone(), v.marks.comments.clone())
+        };
+        let screen = self
+            .0
+            .video
+            .snapshot()
+            .ok_or_else(|| anyhow::anyhow!("no picture yet"))?;
+        let png = crate::marks::review_png(&screen, layer.as_deref())?;
+        let dir = self.reviews_dir()?;
+        std::fs::create_dir_all(&dir)?;
+        let fid = random_hex(4);
+        // never the viewer's name in the file name: they typed it
+        let stamp = chrono::Local::now().format("%Y-%m-%d %H-%M-%S");
+        let path = dir.join(format!("Review {stamp} {fid}.png"));
+        std::fs::write(&path, png)?;
+        if !comments.is_empty() {
+            let notes: String = comments
+                .iter()
+                .map(|c| format!("{}. {}\n", c["n"], c["text"].as_str().unwrap_or("")))
+                .collect();
+            std::fs::write(path.with_extension("txt"), format!("From: {name} ({ip})\n\n{notes}"))?;
+        }
+        self.lock().reviews.push(Review {
+            fid: fid.clone(),
+            name,
+            ip,
+            at: Instant::now(),
+            comments,
+            path,
+            mine,
+        });
+        Ok(fid)
+    }
+
+    fn reviews_dir(&self) -> anyhow::Result<PathBuf> {
+        if let Some(d) = &self.0.config.reviews_dir {
+            return Ok(d.clone());
+        }
+        let pictures = dirs::picture_dir()
+            .or_else(dirs::home_dir)
+            .ok_or_else(|| anyhow::anyhow!("no Pictures folder"))?;
+        Ok(pictures.join("PixShare Reviews"))
+    }
+
+    /// A saved picture's file, if it is still there.
+    pub fn review_path(&self, fid: &str) -> Option<PathBuf> {
+        let s = self.lock();
+        s.reviews
+            .iter()
+            .find(|r| r.fid == fid)
+            .map(|r| r.path.clone())
+            .filter(|p| p.exists())
+    }
+
+    /// The folder saved pictures go to.
+    pub fn review_folder(&self) -> Option<PathBuf> {
+        self.reviews_dir().ok()
+    }
+
+    /// The owner turns one viewer's marks off (or on again).
+    pub fn hide_marks(&self, vid: &str, hidden: bool) {
+        if let Some(v) = self.lock().viewers.get_mut(vid) {
+            v.marks.hidden = hidden;
+        }
+        self.show_marks();
     }
 
     // ---------- called from the window (any thread) ----------
@@ -385,9 +542,13 @@ impl Backend {
             "viewers": viewers.iter().map(|(vid, v)| json!({
                 "vid": vid, "name": v.name, "ip": v.ip.to_string(),
                 "secs": now.duration_since(v.since).as_secs(),
-                "marks": false, "hidden": false, "comments": [],
+                "marks": v.marks.layer.is_some(), "hidden": v.marks.hidden, "comments": v.marks.comments,
             })).collect::<Vec<_>>(),
-            "reviews": [],
+            "reviews": s.reviews.iter().rev().map(|r| json!({
+                "fid": r.fid, "name": r.name, "ip": r.ip.to_string(), "comments": r.comments,
+                "secs": now.duration_since(r.at).as_secs(), "mine": r.mine,
+                "file": r.path.file_name().map(|f| f.to_string_lossy().into_owned()),
+            })).collect::<Vec<_>>(),
         })
     }
 

@@ -13,7 +13,7 @@ clap = { version = "4", features = ["derive"] }
 fast_image_resize = "5"
 rand = "0.9"
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync", "time", "net"] }
-axum = "0.8"
+axum = { version = "0.8", features = ["multipart"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 socket2 = { version = "0.6", features = ["all"] }
@@ -29,8 +29,14 @@ tao = { version = "0.38", default-features = false, features = ["rwh_06"] }
 arboard = { version = "3", default-features = false }
 sha2 = "0.10"
 opus = "0.4"
+image = { version = "0.25", default-features = false, features = ["png", "webp"] }
+dirs = "6"
+base64 = "0.22"
+chrono = { version = "0.4", default-features = false, features = ["clock"] }
+rfd = "0.15"
 
 [dev-dependencies]
+reqwest = { version = "0.12", default-features = false, features = ["multipart"] }
 
 [features]
 # Test builds only: adds --auto-allow (approve every view request without asking) for automated tests.
@@ -38,7 +44,7 @@ opus = "0.4"
 test-hooks = []
 
 [target.'cfg(windows)'.dependencies]
-windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_UI_WindowsAndMessaging", "Win32_UI_Shell", "Win32_System_Threading", "Win32_System_Registry"] }
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_UI_WindowsAndMessaging", "Win32_UI_Shell", "Win32_System_Threading", "Win32_System_Registry", "Win32_Graphics_Gdi", "Win32_System_LibraryLoader"] }
 windows-capture = "2"
 wasapi = "0.28"
 

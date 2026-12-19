@@ -56,6 +56,8 @@ struct Shared {
     screen: Mutex<(usize, usize)>,
     hidden: AtomicBool,
     error: Mutex<Option<String>>,
+    /// waiting for a full-resolution copy of the screen (Save picture, Send picture)
+    snapshots: Mutex<Vec<std::sync::mpsc::Sender<Frame>>>,
 }
 
 #[derive(Clone)]
@@ -70,6 +72,7 @@ impl Video {
             screen: Mutex::default(),
             hidden: AtomicBool::new(false),
             error: Mutex::default(),
+            snapshots: Mutex::default(),
         }));
         let worker = video.clone();
         std::thread::Builder::new()
@@ -99,8 +102,12 @@ impl Video {
         }
     }
 
+    /// The captured screen's size; before the first picture, the main monitor's.
     pub fn screen_size(&self) -> (usize, usize) {
-        *self.0.screen.lock().unwrap()
+        match *self.0.screen.lock().unwrap() {
+            (0, 0) => capture::screen_size(self.0.test_pattern),
+            known => known,
+        }
     }
 
     pub fn set_hidden(&self, hidden: bool) {
@@ -113,6 +120,14 @@ impl Video {
 
     pub fn hidden(&self) -> bool {
         self.0.hidden.load(Ordering::SeqCst)
+    }
+
+    /// The screen as it is now, at full resolution (never the compressed video). Only while someone watches:
+    /// the screen isn't captured otherwise.
+    pub fn snapshot(&self) -> Option<Frame> {
+        let (tx, rx) = std::sync::mpsc::channel();
+        self.0.snapshots.lock().unwrap().push(tx);
+        rx.recv_timeout(Duration::from_secs(3)).ok()
     }
 
     /// A problem the owner should see (for example, the screen can't be captured).
@@ -169,6 +184,9 @@ impl Video {
                 continue;
             }
             *self.0.screen.lock().unwrap() = (frame.width, frame.height);
+            for wants in self.0.snapshots.lock().unwrap().drain(..) {
+                let _ = wants.send(frame.clone());
+            }
             let hidden = self.hidden();
 
             for (q, r) in due {

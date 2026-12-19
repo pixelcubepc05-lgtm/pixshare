@@ -4,7 +4,7 @@
 mod windows;
 
 /// One captured picture: `bgra.len() == width * height * 4`, rows without padding.
-#[derive(Default)]
+#[derive(Default, Clone)]
 pub struct Frame {
     pub width: usize,
     pub height: usize,
@@ -14,6 +14,23 @@ pub struct Frame {
 pub trait Capturer: Send {
     /// Fills `out` with a new picture. Returns false when the screen hasn't changed since the last call.
     fn grab(&mut self, out: &mut Frame) -> anyhow::Result<bool>;
+}
+
+/// The main monitor's size in real pixels, before any picture has been captured.
+pub fn screen_size(test_pattern: bool) -> (usize, usize) {
+    if test_pattern {
+        return (TP_W, TP_H);
+    }
+    #[cfg(windows)]
+    {
+        use windows_capture::monitor::Monitor;
+        if let Ok(m) = Monitor::primary()
+            && let (Ok(w), Ok(h)) = (m.width(), m.height())
+        {
+            return (w as usize, h as usize);
+        }
+    }
+    (0, 0)
 }
 
 pub fn open(test_pattern: bool) -> anyhow::Result<Box<dyn Capturer>> {

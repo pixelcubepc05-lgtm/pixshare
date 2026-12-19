@@ -29,6 +29,9 @@ fn start(ask_secs: f64) -> (Backend, String) {
     c.test_pattern = true;
     c.ask_timeout = Duration::from_secs_f64(ask_secs);
     c.cooldown = Duration::from_millis(1500);
+    // saved pictures go to a folder of the test's own, never the real Pictures folder
+    c.reviews_dir =
+        Some(std::env::temp_dir().join(format!("pixshare-test-reviews-{}", pixshare::backend::random_hex(4))));
     let b = pixshare::server::start(c).unwrap();
     assert!(b.state()["error"].is_null(), "{}", b.state()["error"]);
     let base = format!("http://127.0.0.1:{}", b.port());
@@ -363,4 +366,142 @@ async fn the_owner_can_stop_a_viewer() {
         assert!(start.elapsed() < Duration::from_secs(3), "the viewer wasn't stopped");
         tokio::time::sleep(Duration::from_millis(20)).await;
     }
+}
+
+/// A viewer the owner allowed, connected: (their connection, their vid).
+async fn allowed_viewer(b: &Backend, base: &str, name: &str) -> (Arc<dyn PeerConnection>, String) {
+    let (pc, sdp, mut states) = viewer().await;
+    let asking = tokio::spawn({
+        let (base, name) = (base.to_owned(), name.to_owned());
+        async move { post_offer(&base, json!({ "sdp": sdp, "type": "offer", "name": name })).await }
+    });
+    let r = wait_for_request(b).await;
+    b.answer(r["rid"].as_str().unwrap(), true);
+    let (status, answer) = asking.await.unwrap();
+    assert_eq!(status, 200, "{answer}");
+    pc.set_remote_description(RTCSessionDescription::answer(answer["sdp"].as_str().unwrap().into()).unwrap())
+        .await
+        .unwrap();
+    let connected = tokio::time::timeout(Duration::from_secs(10), async {
+        while let Some(s) = states.recv().await {
+            if s == RTCPeerConnectionState::Connected {
+                return true;
+            }
+        }
+        false
+    })
+    .await;
+    assert_eq!(connected, Ok(true), "the viewer connected");
+    (pc, answer["vid"].as_str().unwrap().to_owned())
+}
+
+fn marks_png(w: u32, h: u32) -> Vec<u8> {
+    // a red square in the top-left corner, see-through elsewhere
+    let img = image::RgbaImage::from_fn(w, h, |x, y| {
+        image::Rgba(if x < w / 4 && y < h / 4 {
+            [255, 0, 0, 255]
+        } else {
+            [0; 4]
+        })
+    });
+    let mut out = Vec::new();
+    img.write_to(&mut std::io::Cursor::new(&mut out), image::ImageFormat::Png)
+        .unwrap();
+    out
+}
+
+async fn post_marks(base: &str, vid: &str, png: Vec<u8>, comments: &str) -> reqwest::Response {
+    let form = reqwest::multipart::Form::new()
+        .part("image", reqwest::multipart::Part::bytes(png).file_name("marks.png"))
+        .text("comments", comments.to_owned());
+    reqwest::Client::new()
+        .post(format!("{base}/annotate?vid={vid}"))
+        .multipart(form)
+        .send()
+        .await
+        .unwrap()
+}
+
+#[tokio::test]
+async fn a_viewer_draws_and_sends_a_picture() {
+    let (b, base) = start(10.0);
+    let (stranger, _) = (post_marks(&base, "nobody", marks_png(8, 8), "[]").await, ());
+    assert_eq!(stranger.status().as_u16(), 403, "only someone allowed can draw");
+
+    let (pc, vid) = allowed_viewer(&b, &base, "Nimali").await;
+    let notes = r#"[{"n": 1, "text": "make this blue"}, {"n": 2, "text": "move it left"}, {"bad": true}]"#;
+    let r = post_marks(&base, &vid, marks_png(960, 540), notes).await; // drawn on a smaller screen: scaled up
+    assert_eq!(r.status().as_u16(), 200);
+    assert_eq!(
+        r.json::<Value>().await.unwrap(),
+        json!({ "hidden": false, "onVideo": false })
+    );
+    let v = &b.state()["viewers"][0];
+    assert_eq!(v["marks"], true);
+    assert_eq!(
+        v["comments"],
+        json!([{ "n": 1, "text": "make this blue" }, { "n": 2, "text": "move it left" }])
+    );
+
+    for bad in [b"GIF89a, not allowed".to_vec(), b"\x89PNG\r\n\x1a\n cut short".to_vec()] {
+        assert_eq!(post_marks(&base, &vid, bad, "[]").await.status().as_u16(), 400);
+    }
+    b.hide_marks(&vid, true);
+    assert_eq!(
+        b.state()["viewers"][0]["hidden"],
+        true,
+        "the owner turned their marks off"
+    );
+    b.hide_marks(&vid, false);
+
+    let http = reqwest::Client::new();
+    let snap = http.post(format!("{base}/snapshot?vid={vid}")).send().await.unwrap();
+    assert_eq!(snap.status().as_u16(), 200);
+    let review = b.state()["reviews"][0].clone();
+    assert_eq!(
+        (review["name"].as_str(), review["mine"].as_bool()),
+        (Some("Nimali"), Some(false))
+    );
+    let path = b
+        .review_path(review["fid"].as_str().unwrap())
+        .expect("the picture is saved");
+    assert!(
+        !path.file_name().unwrap().to_string_lossy().contains("Nimali"),
+        "never the viewer's name in a file name"
+    );
+    let img = image::open(&path).unwrap().into_rgb8();
+    assert_eq!(img.dimensions(), (1920, 1080), "full resolution, not the video");
+    assert_eq!(img.get_pixel(10, 10).0, [255, 0, 0], "with their marks on top");
+    let notes = std::fs::read_to_string(path.with_extension("txt")).unwrap();
+    assert!(notes.contains("Nimali") && notes.contains("1. make this blue") && notes.contains("2. move it left"));
+
+    let mine = b.make_review(&vid, true).unwrap();
+    assert_eq!(b.state()["reviews"][0]["fid"], mine.as_str(), "newest first");
+    assert_eq!(b.state()["reviews"][0]["mine"], true);
+
+    b.set_hidden(true);
+    let hidden = http.post(format!("{base}/snapshot?vid={vid}")).send().await.unwrap();
+    assert_eq!(
+        hidden.status().as_u16(),
+        409,
+        "a hidden screen can't be saved by a viewer"
+    );
+    b.set_hidden(false);
+
+    assert_eq!(
+        http.post(format!("{base}/bye?vid={vid}"))
+            .send()
+            .await
+            .unwrap()
+            .status()
+            .as_u16(),
+        200
+    );
+    assert_eq!(
+        post_marks(&base, &vid, marks_png(8, 8), "[]").await.status().as_u16(),
+        403,
+        "gone: no more drawing"
+    );
+    pc.close().await.unwrap();
+    let _ = std::fs::remove_dir_all(path.parent().unwrap());
 }

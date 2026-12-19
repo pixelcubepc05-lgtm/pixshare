@@ -98,6 +98,14 @@ async fn serve(backend: Backend, listener: std::net::TcpListener) -> anyhow::Res
         .route("/bye", post(bye))
         .route("/status", get(status))
         .route("/settings", post(settings))
+        // a 4K picture of marks is bigger than the usual 2 MB limit
+        .route(
+            "/annotate",
+            post(annotate).layer(axum::extract::DefaultBodyLimit::max(
+                crate::marks::MAX_BYTES + 64 * 1024,
+            )),
+        )
+        .route("/snapshot", post(snapshot))
         .route("/control", post(control))
         .route("/control/stop", post(control_stop));
     // test builds only: lets automated tests on the same PC read what the owner's window would show
@@ -323,6 +331,7 @@ async fn connect(b: &Backend, sdp: String, name: String, ip: IpAddr) -> anyhow::
             since: Instant::now(),
             pc,
             quality: quality_tx,
+            marks: Default::default(),
         },
     );
     let (video, sound) = (b.video().clone(), b.sound().clone());
@@ -433,6 +442,81 @@ async fn status(State(b): State<Backend>, Query(q): Query<VidQuery>) -> Response
         return (StatusCode::FORBIDDEN, "not viewing").into_response();
     }
     Json(json!({ "hidden": b.video().hidden(), "control": "off" })).into_response()
+}
+
+/// A viewer's marks: `image` (PNG or WebP, see-through) and `comments` (JSON list of `{n, text}`).
+/// Only someone the owner allowed, and who is still watching, can draw on this screen.
+async fn annotate(State(b): State<Backend>, Query(q): Query<VidQuery>, mut form: axum::extract::Multipart) -> Response {
+    if !b.is_viewing(&q.vid) {
+        return (StatusCode::FORBIDDEN, "not viewing").into_response();
+    }
+    let (mut image, mut comments) = (None, Vec::new());
+    loop {
+        match form.next_field().await {
+            Ok(Some(field)) => {
+                let name = field.name().unwrap_or("").to_owned();
+                let Ok(data) = field.bytes().await else {
+                    return (StatusCode::BAD_REQUEST, "bad marks").into_response();
+                };
+                match name.as_str() {
+                    "image" => image = Some(data),
+                    "comments" => comments = clean_comments(&data),
+                    _ => {}
+                }
+            }
+            Ok(None) => break,
+            Err(_) => return (StatusCode::BAD_REQUEST, "bad marks").into_response(),
+        }
+    }
+    let Some(image) = image else {
+        return (StatusCode::BAD_REQUEST, "not a PNG or WebP").into_response();
+    };
+    let screen = b.video().screen_size();
+    // decoding a 4K picture takes a while: not on the threads that send the video
+    let layer = match tokio::task::spawn_blocking(move || crate::marks::decode(&image, screen)).await {
+        Ok(Ok(layer)) => layer,
+        _ => return (StatusCode::BAD_REQUEST, "bad marks").into_response(),
+    };
+    match b.set_marks(&q.vid, layer, comments) {
+        Some((hidden, on_video)) => Json(json!({ "hidden": hidden, "onVideo": on_video })).into_response(),
+        None => (StatusCode::FORBIDDEN, "not viewing").into_response(), // they left while it decoded
+    }
+}
+
+/// At most 50 notes of at most 500 characters, numbered, nothing else kept.
+fn clean_comments(data: &[u8]) -> Vec<serde_json::Value> {
+    let list: Vec<serde_json::Value> = serde_json::from_slice(data).unwrap_or_default();
+    list.iter()
+        .take(50)
+        .filter_map(|c| {
+            let n = c["n"].as_i64()?;
+            let text: String = c["text"].as_str()?.chars().take(500).collect();
+            Some(json!({ "n": n, "text": text }))
+        })
+        .collect()
+}
+
+/// "Send picture": this screen at full resolution with the viewer's marks, saved here for the owner.
+async fn snapshot(State(b): State<Backend>, Query(q): Query<VidQuery>) -> Response {
+    if !b.is_viewing(&q.vid) {
+        return (StatusCode::FORBIDDEN, "not viewing").into_response();
+    }
+    if b.video().hidden() {
+        // the real screen must not leave... or be saved from... a hidden screen
+        return (StatusCode::CONFLICT, Json(json!({ "error": "hidden" }))).into_response();
+    }
+    let me = b.clone();
+    match tokio::task::spawn_blocking(move || me.make_review(&q.vid, false)).await {
+        Ok(Ok(_)) => {
+            b.notify_owner(); // the window comes up with the picture
+            Json(json!({ "ok": true })).into_response()
+        }
+        Ok(Err(e)) => {
+            tracing::warn!("couldn't save the picture: {e:#}");
+            (StatusCode::SERVICE_UNAVAILABLE, "no picture yet").into_response()
+        }
+        Err(_) => (StatusCode::SERVICE_UNAVAILABLE, "no picture yet").into_response(),
+    }
 }
 
 async fn settings(State(b): State<Backend>, Query(q): Query<HashMap<String, String>>) -> Response {

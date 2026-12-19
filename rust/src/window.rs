@@ -283,9 +283,46 @@ fn call(a: &App, p: &EventLoopProxy<Do>, name: &str, args: &[Value]) -> Result<V
             Value::Null
         }
         "fix_firewall" => json!(fix_firewall(a)),
-        // coming in the next steps; until then the page shows nothing for them
-        "hide_marks" | "stop_control" | "open_review" => Value::Null,
-        "save_picture" | "review_image" | "save_review" => Value::Null,
+        "hide_marks" => {
+            b.hide_marks(&text(0), flag(1));
+            Value::Null
+        }
+        // the owner's own copy: this screen with that viewer's marks
+        "save_picture" => b.make_review(&text(0), true).map(Value::from).unwrap_or(Value::Null),
+        // sent to the page as a data URL: the picture is never served on the network
+        "review_image" => match b.review_path(&text(0)).and_then(|p| std::fs::read(p).ok()) {
+            Some(png) => {
+                use base64::Engine;
+                json!(format!(
+                    "data:image/png;base64,{}",
+                    base64::engine::general_purpose::STANDARD.encode(png)
+                ))
+            }
+            None => Value::Null,
+        },
+        "open_review" => {
+            open_review(b.review_path(&text(0)), b.review_folder());
+            Value::Null
+        }
+        "save_review" => match b.review_path(&text(0)) {
+            Some(from) => {
+                let picked = rfd::FileDialog::new()
+                    .set_file_name(
+                        from.file_name()
+                            .map(|f| f.to_string_lossy().into_owned())
+                            .unwrap_or_default(),
+                    )
+                    .add_filter("PNG picture", &["png"])
+                    .save_file();
+                match picked.map(|to| std::fs::copy(&from, &to).map(|_| to)) {
+                    Some(Ok(to)) => json!(to.display().to_string()),
+                    _ => Value::Null,
+                }
+            }
+            None => Value::Null,
+        },
+        // coming with remote control
+        "stop_control" => Value::Null,
         _ => return Err(format!("PixShare has no \"{name}\"")),
     })
 }
@@ -303,6 +340,25 @@ fn fix_firewall(a: &App) -> bool {
 #[cfg(not(windows))]
 fn fix_firewall(_: &App) -> bool {
     false
+}
+
+/// Shows a saved picture in Explorer (or Finder), or the pictures folder.
+fn open_review(file: Option<std::path::PathBuf>, folder: Option<std::path::PathBuf>) {
+    let mut c = if cfg!(windows) {
+        std::process::Command::new("explorer")
+    } else {
+        std::process::Command::new("open")
+    };
+    match (file, folder) {
+        (Some(f), _) if cfg!(windows) => c.arg(format!("/select,{}", f.display())),
+        (Some(f), _) => c.arg("-R").arg(f),
+        (None, Some(d)) => {
+            let _ = std::fs::create_dir_all(&d);
+            c.arg(d)
+        }
+        (None, None) => return,
+    };
+    let _ = c.spawn();
 }
 
 /// A PC from the list: its name and viewer address.

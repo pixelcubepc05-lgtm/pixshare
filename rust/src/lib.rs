@@ -9,6 +9,7 @@ pub mod discovery;
 pub mod firewall;
 pub mod guard;
 pub mod keyframe;
+pub mod marks;
 pub mod server;
 pub mod settings;
 pub mod sound;
