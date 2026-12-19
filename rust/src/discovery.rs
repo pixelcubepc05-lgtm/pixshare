@@ -88,6 +88,9 @@ pub fn listen(my_id: String, seen: impl Fn(Seen, IpAddr) + Send + 'static) -> st
     use socket2::{Domain, Protocol, Socket, Type};
     let s = Socket::new(Domain::IPV4, Type::DGRAM, Some(Protocol::UDP))?;
     s.set_reuse_address(true)?;
+    // Mac: sharing a UDP port also needs SO_REUSEPORT (Windows shares with SO_REUSEADDR alone)
+    #[cfg(unix)]
+    s.set_reuse_port(true)?;
     s.bind(&SocketAddr::from((Ipv4Addr::UNSPECIFIED, PORT)).into())?;
     let s: UdpSocket = s.into();
     std::thread::Builder::new().name("discovery".into()).spawn(move || {

@@ -32,6 +32,8 @@ def lan_ip():
 # listen like the Python version does (SO_REUSEADDR: the Rust app listens on the same port)
 rx = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
 rx.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+if hasattr(socket, "SO_REUSEPORT"):  # Mac: both sockets must allow sharing the port
+    rx.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEPORT, 1)
 rx.bind(("", PORT))
 rx.settimeout(1)
 
