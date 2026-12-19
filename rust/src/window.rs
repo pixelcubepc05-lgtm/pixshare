@@ -102,7 +102,7 @@ pub fn run(app: App, self_test: bool) -> Result<()> {
     };
     let mut context = WebContext::new(data);
     let (a, p) = (app.clone(), proxy.clone());
-    let main_view = WebViewBuilder::new_with_web_context(&mut context)
+    let builder = WebViewBuilder::new_with_web_context(&mut context)
         .with_custom_protocol("pixshare".into(), |_, _| {
             Response::builder()
                 .header(header::CONTENT_TYPE, "text/html; charset=utf-8")
@@ -126,7 +126,17 @@ pub fn run(app: App, self_test: bool) -> Result<()> {
             std::thread::spawn(move || {
                 let _ = p.send_event(Do::Run(reply(&a, &p, request.body())));
             });
-        })
+        });
+    // TEST BUILDS ONLY: automatic tests drive the page through DevTools on this port (127.0.0.1)
+    #[cfg(all(windows, feature = "test-hooks"))]
+    let builder = match std::env::var("PIXSHARE_TEST_DEVTOOLS_PORT") {
+        Ok(port) => wry::WebViewBuilderExtWindows::with_additional_browser_args(
+            builder,
+            format!("--disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection --remote-debugging-port={port}"),
+        ),
+        Err(_) => builder,
+    };
+    let main_view = builder
         .build(&window)
         .context("couldn't open the window (is Microsoft Edge WebView2 installed?)")?;
 

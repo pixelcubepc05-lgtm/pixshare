@@ -111,7 +111,7 @@ async def main():
     server = ThreadingHTTPServer(("127.0.0.1", 0), Release)
     threading.Thread(target=server.serve_forever, daemon=True).start()
     env = dict(os.environ, PIXSHARE_TEST_UPDATE_API=f"http://127.0.0.1:{server.server_port}/api",
-               WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS="--remote-debugging-port=9334",
+               PIXSHARE_TEST_DEVTOOLS_PORT="9334",
                APPDATA=str(folder / "appdata"))  # never the real settings or web view folder
     args = [str(installed), "--host", "127.0.0.1", "--port", "47814", "--test-pattern"]
     try:

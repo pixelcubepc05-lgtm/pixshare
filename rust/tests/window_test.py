@@ -1,4 +1,4 @@
-"""Drives the PixShare window from inside its page (Chrome DevTools protocol), never the real mouse/keyboard.
+"""Needs a build with --features test-hooks. Drives the PixShare window from inside its page (Chrome DevTools protocol), never the real mouse/keyboard.
 Usage: window_test.py <pixshare.exe> <e2e_view.py> <screenshot dir>"""
 import asyncio, base64, json, os, subprocess, sys, time
 import aiohttp
@@ -10,7 +10,7 @@ def check(ok, what):
     if not ok: fails.append(what)
 
 async def main():
-    env = dict(os.environ, WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS="--remote-debugging-port=9333",
+    env = dict(os.environ, PIXSHARE_TEST_DEVTOOLS_PORT="9333",
                APPDATA=shots)  # never the real settings or web view folder
     app = subprocess.Popen([exe, "--host", "127.0.0.1", "--port", "47815", "--name", "Window Test", "--test-pattern"],
                            env=env, stdout=subprocess.DEVNULL, stderr=open(os.path.join(shots, "app.log"), "w"))
