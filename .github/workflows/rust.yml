@@ -76,7 +76,7 @@ jobs:
       - name: End-to-end view test (real WebRTC viewer)
         run: |
           cargo build --release --features test-hooks
-          python -m pip install --quiet aiortc aiohttp
+          python -m pip install --quiet aiortc aiohttp numpy
           exe=target/release/pixshare; [ -f "$exe.exe" ] && exe="$exe.exe"
           "$exe" --host 127.0.0.1 --port 47813 --name "CI PC" --auto-allow --test-pattern --no-window > server.log 2>&1 &
           sleep 3
