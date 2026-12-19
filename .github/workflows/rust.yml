@@ -68,8 +68,10 @@ jobs:
           sleep 3
           python tests/discovery_interop.py http://127.0.0.1:47800 || { tail -40 disc.log; exit 1; }
 
+      - uses: taiki-e/install-action@v2
+        if: matrix.os == 'windows-latest'
+        with:
+          tool: cargo-audit
       - name: Dependency audit (known security problems)
         if: matrix.os == 'windows-latest'
-        run: |
-          cargo install cargo-audit --locked --quiet
-          cargo audit
+        run: cargo audit
