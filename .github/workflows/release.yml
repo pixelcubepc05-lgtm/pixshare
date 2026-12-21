@@ -1,4 +1,4 @@
-# Push a tag like v1.0.1 -> builds PixShare.exe on GitHub and publishes it as a Release.
+# Push a tag like v2.0.1 -> builds PixShare.exe (the Rust app in rust/) on GitHub and publishes it as a Release.
 # Every PixShare then shows "Update available" and installs it after checking its SHA-256.
 name: Release
 on:
@@ -9,56 +9,38 @@ permissions:
 jobs:
   build:
     runs-on: windows-latest
+    defaults:
+      run:
+        shell: bash
+    env:
+      PIXSHARE_VERSION: ${{ github.ref_name }}
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
-        with:
-          python-version: "3.14"
-      - run: pip install -r requirements.txt
-      - name: Stamp the version
-        shell: bash
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Build PixShare.exe (PixShare 2, Rust)
         run: |
-          v="${GITHUB_REF_NAME#v}"
-          sed -i "s/^VERSION = \"dev\"/VERSION = \"$v\"/" updater.py
-          grep -q "^VERSION = \"$v\"" updater.py
-      - name: Self-checks
-        run: python updater.py
-      - name: Build PixShare.exe
-        run: >
-          python -m PyInstaller --onefile --windowed --name PixShare --icon pixshare.ico
-          --add-data "pixshare_ui.html;." --add-data "viewer.html;."
-          --exclude-module cv2 --exclude-module tkinter
-          --collect-all aiortc --collect-all av --collect-all dxcam --collect-all aioice
-          --collect-all soundcard --collect-all webview --collect-all clr_loader --collect-all pythonnet
-          --noconfirm pixshare.py
+          export PIXSHARE_VERSION="${PIXSHARE_VERSION#v}"
+          cd rust && cargo build --release --locked
+      - name: Release build has no test switches and passes its self-test
+        run: |
+          exe=rust/target/release/pixshare.exe
+          "$exe" --help > help.txt
+          # the installer, the Fix button and old updaters call these: they must exist
+          for flag in --port --name --firewall --private-network --firewall-remove; do
+            grep -q -- "$flag" help.txt || { echo "missing $flag"; cat help.txt; exit 1; }
+          done
+          if grep -q -- --auto-allow help.txt; then echo "--auto-allow must not exist in release builds"; exit 1; fi
+          "$exe" --self-test
+          mkdir -p dist && cp "$exe" dist/PixShare.exe
       - name: Fingerprint
-        shell: bash
         run: cd dist && sha256sum PixShare.exe > PixShare.exe.sha256 && cat PixShare.exe.sha256
       - name: Build PixShare-Setup.exe
-        shell: bash
         run: |
           choco install innosetup -y --no-progress
           MSYS_NO_PATHCONV=1 "/c/Program Files (x86)/Inno Setup 6/ISCC.exe" -Q "/DAppVersion=${GITHUB_REF_NAME#v}" installer.iss
       - name: Publish the release
-        shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
         run: gh release create "$GITHUB_REF_NAME" dist/PixShare.exe dist/PixShare.exe.sha256 dist/PixShare-Setup.exe --title "PixShare $GITHUB_REF_NAME" --generate-notes
-  # The Mac app is built after the Windows release exists and added to it, so a Mac problem never holds up Windows.
-  mac:
-    needs: build
-    uses: ./.github/workflows/mac.yml
-    with:
-      version: ${{ github.ref_name }}
-  publish-mac:
-    needs: mac
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/download-artifact@v4
-        with:
-          pattern: PixShare-mac-*
-          merge-multiple: true
-      - name: Add the .dmg files to the release
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: gh release upload "$GITHUB_REF_NAME" PixShare-mac-*.dmg -R "$GITHUB_REPOSITORY"
+  # No Mac files from v2.0.0 on until the Rust Mac app is ready: a Mac updates only when a release has its .dmg,
+  # so Macs stay on v1.0.7.
