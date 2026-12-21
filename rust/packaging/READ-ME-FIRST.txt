@@ -14,9 +14,10 @@ What works in this test copy (Windows):
   * Drawing: viewers draw on your screen; you see their marks and notes,
     can turn them off, and Send / Save picture puts the screen with the
     marks in Pictures\PixShare Reviews.
+  * Remote control: a viewer can ask to use your mouse and keyboard; you
+    allow it, and Stop or Ctrl+Alt+Shift+H takes it back.
 
 What is not in it yet:
-  * Remote control and the hide hotkey.
   * Updates: this test copy never updates itself (only real releases do).
   * Mac screen capture.
 
