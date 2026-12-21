@@ -79,6 +79,9 @@ fn main() {
             std::thread::park();
         }
     }
+    if !args.test_pattern {
+        backend.listen_hotkey(); // the real app only: tests never take the shortcut from the PixShare in use
+    }
     let app = pixshare::window::App::new(backend, pixshare::updater::Updater::start());
     if let Err(e) = pixshare::window::run(app, false) {
         fail(&format!("{e:#}"));

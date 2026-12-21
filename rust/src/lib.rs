@@ -5,6 +5,7 @@
 
 pub mod backend;
 pub mod capture;
+pub mod control;
 pub mod discovery;
 pub mod firewall;
 pub mod guard;

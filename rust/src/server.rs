@@ -188,6 +188,28 @@ impl PeerConnectionEventHandler for Events {
             self.backend.drop_viewer(&self.vid).await;
         }
     }
+
+    /// The viewer page's "control" channel: its mouse and key messages, bound to this viewer's vid.
+    async fn on_data_channel(&self, ch: Arc<dyn webrtc::data_channel::DataChannel>) {
+        if ch.label().await.ok().as_deref() != Some("control") {
+            return;
+        }
+        let (b, vid) = (self.backend.clone(), self.vid.clone());
+        tokio::spawn(async move {
+            while let Some(event) = ch.poll().await {
+                match event {
+                    webrtc::data_channel::DataChannelEvent::OnMessage(m) => {
+                        if let Ok(text) = std::str::from_utf8(&m.data) {
+                            b.control_input(&vid, text);
+                        }
+                    }
+                    webrtc::data_channel::DataChannelEvent::OnClose => break,
+                    _ => {}
+                }
+            }
+            b.end_control(Some(&vid)); // channel gone: control ends
+        });
+    }
 }
 
 fn h264() -> RTCRtpCodec {
@@ -332,6 +354,7 @@ async fn connect(b: &Backend, sdp: String, name: String, ip: IpAddr) -> anyhow::
             pc,
             quality: quality_tx,
             marks: Default::default(),
+            asking_control: false,
         },
     );
     let (video, sound) = (b.video().clone(), b.sound().clone());
@@ -441,7 +464,7 @@ async fn status(State(b): State<Backend>, Query(q): Query<VidQuery>) -> Response
     if !b.is_viewing(&q.vid) {
         return (StatusCode::FORBIDDEN, "not viewing").into_response();
     }
-    Json(json!({ "hidden": b.video().hidden(), "control": "off" })).into_response()
+    Json(json!({ "hidden": b.video().hidden(), "control": b.control_state(&q.vid) })).into_response()
 }
 
 /// A viewer's marks: `image` (PNG or WebP, see-through) and `comments` (JSON list of `{n, text}`).
@@ -534,12 +557,17 @@ async fn settings(State(b): State<Backend>, Query(q): Query<HashMap<String, Stri
     }
 }
 
-/// Remote control arrives in a later milestone; until then it is refused the way a PC without it refuses it.
+/// "Request control": the owner gets an Allow box. The page then sends mouse and keys on its "control" channel.
 async fn control(State(b): State<Backend>, Query(q): Query<VidQuery>) -> Response {
     if !b.is_viewing(&q.vid) {
         return (StatusCode::FORBIDDEN, "not viewing").into_response();
     }
-    (StatusCode::NOT_IMPLEMENTED, Json(json!({ "error": "unsupported" }))).into_response()
+    match b.ask_control(&q.vid).await {
+        Ok(()) => Json(json!({ "ok": true })).into_response(),
+        Err(e @ "unsupported") => (StatusCode::NOT_IMPLEMENTED, Json(json!({ "error": e }))).into_response(),
+        Err(e @ ("busy" | "hidden" | "asking")) => (StatusCode::CONFLICT, Json(json!({ "error": e }))).into_response(),
+        Err(e) => (StatusCode::FORBIDDEN, Json(json!({ "error": e }))).into_response(),
+    }
 }
 
 #[cfg(feature = "test-hooks")]
@@ -550,6 +578,7 @@ async fn test_state(State(b): State<Backend>, ConnectInfo(peer): ConnectInfo<Soc
     Json(b.state()).into_response()
 }
 
-async fn control_stop() -> Json<serde_json::Value> {
+async fn control_stop(State(b): State<Backend>, Query(q): Query<VidQuery>) -> Json<serde_json::Value> {
+    b.end_control(Some(&q.vid));
     Json(json!({ "ok": true }))
 }

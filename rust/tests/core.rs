@@ -17,6 +17,7 @@ use rtc::rtp_transceiver::rtp_sender::{RTCRtpCodec, RTCRtpCodecParameters, RtpCo
 use rtc::rtp_transceiver::{RTCRtpTransceiverDirection, RTCRtpTransceiverInit};
 use serde_json::{Value, json};
 use tokio::sync::mpsc;
+use webrtc::data_channel::DataChannel;
 use webrtc::peer_connection::{
     PeerConnection, PeerConnectionBuilder, PeerConnectionEventHandler, RTCIceGatheringState, RTCPeerConnectionState,
 };
@@ -233,7 +234,13 @@ impl PeerConnectionEventHandler for Client {
 }
 
 /// A WebRTC viewer, like the browser's: receive-only video.
-async fn viewer() -> (Arc<dyn PeerConnection>, String, mpsc::Receiver<RTCPeerConnectionState>) {
+/// A viewer like the page: a picture to receive and a "control" channel made before the offer.
+async fn viewer() -> (
+    Arc<dyn PeerConnection>,
+    String,
+    mpsc::Receiver<RTCPeerConnectionState>,
+    Arc<dyn DataChannel>,
+) {
     let mut media = MediaEngine::default();
     let codec = RTCRtpCodec {
         mime_type: MIME_TYPE_H264.into(),
@@ -277,19 +284,20 @@ async fn viewer() -> (Arc<dyn PeerConnection>, String, mpsc::Receiver<RTCPeerCon
     pc.add_transceiver_from_kind(RtpCodecKind::Video, Some(init))
         .await
         .unwrap();
+    let control = pc.create_data_channel("control", None).await.unwrap();
     let offer = pc.create_offer(None).await.unwrap();
     pc.set_local_description(offer).await.unwrap();
     tokio::time::timeout(Duration::from_secs(5), gathered.recv())
         .await
         .unwrap();
     let sdp = pc.local_description().await.unwrap().sdp;
-    (pc, sdp, state)
+    (pc, sdp, state, control)
 }
 
 #[tokio::test]
 async fn an_allowed_viewer_watches_changes_quality_and_leaves() {
     let (b, base) = start(10.0);
-    let (pc, sdp, mut states) = viewer().await;
+    let (pc, sdp, mut states, _) = viewer().await;
     let asking = tokio::spawn({
         let base = base.clone();
         async move { post_offer(&base, json!({ "sdp": sdp, "type": "offer", "name": "Kamal" })).await }
@@ -337,10 +345,6 @@ async fn an_allowed_viewer_watches_changes_quality_and_leaves() {
         let r = post(format!("/settings?vid={vid}&{bad}")).await.unwrap();
         assert_eq!(r.status().as_u16(), 400, "{bad}");
     }
-    assert_eq!(
-        post(format!("/control?vid={vid}")).await.unwrap().status().as_u16(),
-        501
-    );
 
     assert_eq!(post(format!("/bye?vid={vid}")).await.unwrap().status().as_u16(), 200);
     assert!(b.state()["viewers"].as_array().unwrap().is_empty());
@@ -351,7 +355,7 @@ async fn an_allowed_viewer_watches_changes_quality_and_leaves() {
 #[tokio::test]
 async fn the_owner_can_stop_a_viewer() {
     let (b, base) = start(10.0);
-    let (_pc, sdp, _states) = viewer().await;
+    let (_pc, sdp, _states, _) = viewer().await;
     let asking = tokio::spawn({
         let base = base.clone();
         async move { post_offer(&base, json!({ "sdp": sdp, "type": "offer", "name": "Ruwan" })).await }
@@ -369,8 +373,12 @@ async fn the_owner_can_stop_a_viewer() {
 }
 
 /// A viewer the owner allowed, connected: (their connection, their vid).
-async fn allowed_viewer(b: &Backend, base: &str, name: &str) -> (Arc<dyn PeerConnection>, String) {
-    let (pc, sdp, mut states) = viewer().await;
+async fn allowed_viewer(
+    b: &Backend,
+    base: &str,
+    name: &str,
+) -> (Arc<dyn PeerConnection>, String, Arc<dyn DataChannel>) {
+    let (pc, sdp, mut states, control) = viewer().await;
     let asking = tokio::spawn({
         let (base, name) = (base.to_owned(), name.to_owned());
         async move { post_offer(&base, json!({ "sdp": sdp, "type": "offer", "name": name })).await }
@@ -392,7 +400,7 @@ async fn allowed_viewer(b: &Backend, base: &str, name: &str) -> (Arc<dyn PeerCon
     })
     .await;
     assert_eq!(connected, Ok(true), "the viewer connected");
-    (pc, answer["vid"].as_str().unwrap().to_owned())
+    (pc, answer["vid"].as_str().unwrap().to_owned(), control)
 }
 
 fn marks_png(w: u32, h: u32) -> Vec<u8> {
@@ -428,7 +436,7 @@ async fn a_viewer_draws_and_sends_a_picture() {
     let (stranger, _) = (post_marks(&base, "nobody", marks_png(8, 8), "[]").await, ());
     assert_eq!(stranger.status().as_u16(), 403, "only someone allowed can draw");
 
-    let (pc, vid) = allowed_viewer(&b, &base, "Nimali").await;
+    let (pc, vid, _) = allowed_viewer(&b, &base, "Nimali").await;
     let notes = r#"[{"n": 1, "text": "make this blue"}, {"n": 2, "text": "move it left"}, {"bad": true}]"#;
     let r = post_marks(&base, &vid, marks_png(960, 540), notes).await; // drawn on a smaller screen: scaled up
     assert_eq!(r.status().as_u16(), 200);
@@ -504,4 +512,106 @@ async fn a_viewer_draws_and_sends_a_picture() {
     );
     pc.close().await.unwrap();
     let _ = std::fs::remove_dir_all(path.parent().unwrap());
+}
+
+async fn send_when_open(ch: &Arc<dyn DataChannel>, text: &str) {
+    for _ in 0..100 {
+        if ch.ready_state().await.ok() == Some(webrtc::data_channel::RTCDataChannelState::Open) {
+            ch.send_text(text).await.unwrap();
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    panic!("the control channel never opened");
+}
+
+/// Waits until `f` holds (input arrives over the network, a moment later).
+async fn eventually(what: &str, f: impl Fn() -> bool) {
+    for _ in 0..100 {
+        if f() {
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    panic!("{what}");
+}
+
+#[cfg(windows)]
+#[tokio::test]
+async fn a_viewer_controls_only_after_allow_and_the_owner_takes_it_back() {
+    use pixshare::control::Input;
+    let (b, base) = start(10.0);
+    let (pc, vid, ch) = allowed_viewer(&b, &base, "Ruwan").await;
+    let http = reqwest::Client::new();
+    let control_status = || async {
+        let st: Value = http
+            .get(format!("{base}/status?vid={vid}"))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        st["control"].clone()
+    };
+    let ask = || {
+        let (http, url) = (http.clone(), format!("{base}/control?vid={vid}"));
+        tokio::spawn(async move { http.post(url).send().await.unwrap().status().as_u16() })
+    };
+
+    // before Allow: nothing happens
+    send_when_open(&ch, r#"{"t":"m","x":0.5,"y":0.5}"#).await;
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert!(b.test_inputs().is_empty(), "no input before the owner allows control");
+
+    let asking = ask();
+    let r = wait_for_request(&b).await;
+    assert_eq!(r["kind"], "control");
+    assert_eq!(control_status().await, "asking");
+    b.answer(r["rid"].as_str().unwrap(), true);
+    assert_eq!(asking.await.unwrap(), 200);
+    assert_eq!(b.state()["controller"], "Ruwan");
+    assert_eq!(control_status().await, "on");
+
+    send_when_open(&ch, r#"{"t":"m","x":0.5,"y":2}"#).await;
+    send_when_open(&ch, r#"{"t":"k","c":"KeyA","d":true}"#).await;
+    send_when_open(&ch, r#"{"t":"k","c":"Launch","d":true}"#).await; // not a key we allow
+    eventually("the mouse and key arrive", || b.test_inputs().len() >= 2).await;
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    assert_eq!(b.test_inputs(), [Input::Move(32768, 65535), Input::Key(0x1E, false)]);
+
+    let stranger = http.post(format!("{base}/control?vid=nobody")).send().await.unwrap();
+    assert_eq!(stranger.status().as_u16(), 403, "only a viewer can ask");
+
+    // hiding the screen takes control back and lets go of the held key
+    b.set_hidden(true);
+    assert!(b.state()["controller"].is_null());
+    assert_eq!(
+        b.test_inputs().last(),
+        Some(&Input::Key(0x1E, true)),
+        "the held key is let go"
+    );
+    send_when_open(&ch, r#"{"t":"m","x":0.1,"y":0.1}"#).await;
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert_eq!(b.test_inputs().len(), 3, "no input after control ends");
+    assert_eq!(ask().await.unwrap(), 409, "no control of a hidden screen");
+    b.set_hidden(false);
+
+    // allowed again, then the owner's Stop button
+    let asking = ask();
+    let r = wait_for_request(&b).await;
+    b.answer(r["rid"].as_str().unwrap(), true);
+    assert_eq!(asking.await.unwrap(), 200);
+    b.stop_control();
+    assert!(b.state()["controller"].is_null(), "the owner's Stop button");
+    assert_eq!(control_status().await, "off");
+
+    // allowed again, then the viewer leaves: control ends with them
+    let asking = ask();
+    let r = wait_for_request(&b).await;
+    b.answer(r["rid"].as_str().unwrap(), true);
+    assert_eq!(asking.await.unwrap(), 200);
+    http.post(format!("{base}/bye?vid={vid}")).send().await.unwrap();
+    assert!(b.state()["controller"].is_null(), "control leaves with the viewer");
+    pc.close().await.unwrap();
 }

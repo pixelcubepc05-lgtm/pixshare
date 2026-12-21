@@ -321,8 +321,10 @@ fn call(a: &App, p: &EventLoopProxy<Do>, name: &str, args: &[Value]) -> Result<V
             }
             None => Value::Null,
         },
-        // coming with remote control
-        "stop_control" => Value::Null,
+        "stop_control" => {
+            b.stop_control();
+            Value::Null
+        }
         _ => return Err(format!("PixShare has no \"{name}\"")),
     })
 }

@@ -80,6 +80,8 @@ pub struct Viewer {
     pub pc: Arc<dyn PeerConnection>,
     pub quality: watch::Sender<Quality>,
     pub marks: Marks,
+    /// their "Request control" box is up
+    pub asking_control: bool,
 }
 
 /// What a viewer has drawn on this screen.
@@ -120,6 +122,8 @@ struct State {
     cooldown: HashMap<IpAddr, Instant>,
     error: Option<String>,
     reviews: Vec<Review>,
+    /// vid of the one viewer allowed to use this PC's mouse and keyboard
+    controller: Option<String>,
 }
 
 pub(crate) struct Inner {
@@ -134,6 +138,11 @@ pub(crate) struct Inner {
     overlay_used: AtomicBool,
     port: Mutex<u16>,
     runtime: Mutex<Option<tokio::runtime::Handle>>,
+    injector: Mutex<crate::control::Injector>,
+    /// "Ctrl+Alt+Shift+H" once that shortcut is ours
+    hotkey: Mutex<&'static str>,
+    /// tests: input that would have been sent (never real input on the test PC)
+    test_inputs: Mutex<Vec<crate::control::Input>>,
 }
 
 /// Cheap to clone; every clone is the same app.
@@ -204,6 +213,9 @@ impl Backend {
             overlay_used: AtomicBool::new(false),
             port: Mutex::new(port),
             runtime: Mutex::default(),
+            injector: Mutex::default(),
+            hotkey: Mutex::new(""),
+            test_inputs: Mutex::default(),
         })))
     }
 
@@ -339,6 +351,7 @@ impl Backend {
 
     /// Ends one viewer's session (they left, said bye, or the owner pressed Stop).
     pub async fn drop_viewer(&self, vid: &str) {
+        self.end_control(Some(vid)); // before they're gone, so the strip and held keys go too
         let v = self.lock().viewers.remove(vid);
         if let Some(v) = v {
             tracing::info!("{} stopped viewing", v.name);
@@ -470,6 +483,9 @@ impl Backend {
 
     /// The owner's answer to a request.
     pub fn answer(&self, rid: &str, allow: bool) {
+        if allow && self.lock().controller.is_some() {
+            return; // the controller can click this window too: no new Allows until control ends
+        }
         let tx = self.lock().requests.get_mut(rid).and_then(|r| r.answer.take());
         if let Some(tx) = tx {
             let _ = tx.send(allow);
@@ -497,9 +513,149 @@ impl Backend {
 
     /// Hide my screen: viewers get a blur (and, once sound is built, silence), never the real picture.
     pub fn set_hidden(&self, hidden: bool) -> bool {
-        self.0.video.set_hidden(hidden);
+        self.0.video.set_hidden(hidden); // also blocks input at once (see control_input)
         self.0.sound.set_hidden(hidden); // a hidden screen is silent too
+        if hidden {
+            self.stop_control();
+        }
         hidden
+    }
+
+    /// The Ctrl+Alt+Shift+H shortcut hides and shows the screen (and so takes control back).
+    pub fn listen_hotkey(&self) {
+        #[cfg(windows)]
+        {
+            let me = self.clone();
+            if crate::win::listen_hotkey(move || {
+                let hidden = me.set_hidden(!me.video().hidden());
+                crate::win::beep(hidden);
+                me.notify();
+            }) {
+                *self.0.hotkey.lock().unwrap() = "Ctrl+Alt+Shift+H";
+            }
+        }
+    }
+
+    // ---------- remote control ----------
+
+    /// A viewer asks to use this PC's mouse and keyboard; the owner gets an Allow box.
+    /// Err: "unsupported", "busy", "hidden", "asking", "wait", "denied" or "timeout".
+    pub async fn ask_control(&self, vid: &str) -> Result<(), &'static str> {
+        if !cfg!(windows) {
+            return Err("unsupported");
+        }
+        let (name, ip) = {
+            let mut s = self.lock();
+            let busy = s.controller.is_some();
+            if busy && s.controller.as_deref() == Some(vid) {
+                return Ok(());
+            }
+            let hidden = self.0.video.hidden();
+            let v = s.viewers.get_mut(vid).ok_or("not viewing")?;
+            if busy || hidden || v.asking_control {
+                return Err(if busy {
+                    "busy"
+                } else if hidden {
+                    "hidden"
+                } else {
+                    "asking"
+                });
+            }
+            v.asking_control = true;
+            (v.name.clone(), v.ip)
+        };
+        let answer = self.ask(&name, ip, Kind::Control).await;
+        let mut s = self.lock();
+        if let Some(v) = s.viewers.get_mut(vid) {
+            v.asking_control = false;
+        }
+        answer.map_err(|r| r.as_str())?;
+        // they may have left, someone else got control, or the owner hid the screen while the box was up
+        if !s.viewers.contains_key(vid) || s.controller.is_some() || self.0.video.hidden() {
+            return Err("busy");
+        }
+        s.controller = Some(vid.to_owned());
+        drop(s);
+        tracing::info!("{name} is controlling this PC");
+        self.show_banner();
+        self.notify();
+        Ok(())
+    }
+
+    /// A message from a viewer's control channel: input only while the owner has given THEM control.
+    pub fn control_input(&self, vid: &str, msg: &str) {
+        if self.lock().controller.as_deref() != Some(vid) || self.0.video.hidden() {
+            return;
+        }
+        let inputs = self.0.injector.lock().unwrap().handle(msg);
+        self.send_input(&inputs);
+    }
+
+    /// "Control" for this viewer's page: on, asking or off.
+    pub fn control_state(&self, vid: &str) -> &'static str {
+        let s = self.lock();
+        match s.viewers.get(vid) {
+            _ if s.controller.as_deref() == Some(vid) => "on",
+            Some(v) if v.asking_control => "asking",
+            _ => "off",
+        }
+    }
+
+    /// Takes control back (if `vid` is given, only from that viewer). Lets go of any key or button they held.
+    pub fn end_control(&self, vid: Option<&str>) {
+        {
+            let mut s = self.lock();
+            if s.controller.is_none() || vid.is_some_and(|v| s.controller.as_deref() != Some(v)) {
+                return;
+            }
+            s.controller = None;
+        }
+        let ups = self.0.injector.lock().unwrap().release_all();
+        self.send_input(&ups);
+        self.show_banner();
+        self.notify();
+    }
+
+    /// The window's "Stop control" button.
+    pub fn stop_control(&self) {
+        self.end_control(None);
+    }
+
+    fn send_input(&self, inputs: &[crate::control::Input]) {
+        if self.0.config.test_pattern {
+            // tests: never real input on the PC running them
+            self.0.test_inputs.lock().unwrap().extend_from_slice(inputs);
+            return;
+        }
+        #[cfg(windows)]
+        crate::win::send_input(inputs);
+    }
+
+    /// Tests only: the input control would have sent so far.
+    pub fn test_inputs(&self) -> Vec<crate::control::Input> {
+        self.0.test_inputs.lock().unwrap().clone()
+    }
+
+    fn show_banner(&self) {
+        if self.0.config.test_pattern {
+            return; // tests: never draw on the real screen
+        }
+        let text = {
+            let s = self.lock();
+            s.controller.as_ref().and_then(|c| s.viewers.get(c)).map(|v| {
+                let hotkey = *self.0.hotkey.lock().unwrap();
+                let back = if hotkey.is_empty() {
+                    String::new()
+                } else {
+                    format!("  \u{b7}  {hotkey} takes it back")
+                };
+                format!("{} is controlling your PC{back}", v.name)
+            })
+        };
+        #[cfg(windows)]
+        crate::win::banner::show(text.as_deref());
+        #[cfg(not(windows))]
+        let _ = text;
     }
 
     /// Everything the window shows, in the same shape as the Python version's `state()`.
@@ -528,8 +684,8 @@ impl Backend {
         json!({
             "me": { "name": s.name, "ip": discovery::lan_ip().to_string(), "port": self.port() },
             "hidden": self.0.video.hidden(),
-            "hotkey": "",
-            "controller": null,
+            "hotkey": *self.0.hotkey.lock().unwrap(),
+            "controller": s.controller.as_ref().and_then(|c| s.viewers.get(c)).map(|v| v.name.clone()),
             "error": s.error.clone().or_else(|| self.0.video.error()),
             "peers": peers,
             "firewall": null,
