@@ -191,11 +191,12 @@ impl PeerConnectionEventHandler for Events {
 
     /// The viewer page's "control" channel: its mouse and key messages, bound to this viewer's vid.
     async fn on_data_channel(&self, ch: Arc<dyn webrtc::data_channel::DataChannel>) {
-        if ch.label().await.ok().as_deref() != Some("control") {
-            return;
-        }
         let (b, vid) = (self.backend.clone(), self.vid.clone());
+        // everything in a task of its own: the connection waits for this callback before doing anything else
         tokio::spawn(async move {
+            if ch.label().await.ok().as_deref() != Some("control") {
+                return;
+            }
             while let Some(event) = ch.poll().await {
                 match event {
                     webrtc::data_channel::DataChannelEvent::OnMessage(m) => {

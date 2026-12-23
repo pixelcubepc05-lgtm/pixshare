@@ -20,6 +20,7 @@ jobs:
           - os: macos-latest      # Apple Silicon
           - os: macos-15-intel    # Intel Mac
     runs-on: ${{ matrix.os }}
+    timeout-minutes: 45  # a stuck test must not sit for GitHub's 6 hours
     defaults:
       run:
         working-directory: rust

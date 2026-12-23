@@ -186,6 +186,20 @@ impl Drop for Pending {
     }
 }
 
+/// While a viewer's "Request control" box is up.
+struct Asking<'a> {
+    backend: &'a Backend,
+    vid: &'a str,
+}
+
+impl Drop for Asking<'_> {
+    fn drop(&mut self) {
+        if let Some(v) = self.backend.lock().viewers.get_mut(self.vid) {
+            v.asking_control = false;
+        }
+    }
+}
+
 pub fn random_hex(bytes: usize) -> String {
     (0..bytes).map(|_| format!("{:02x}", rand::random::<u8>())).collect()
 }
@@ -564,11 +578,11 @@ impl Backend {
             v.asking_control = true;
             (v.name.clone(), v.ip)
         };
+        // also when the page gives up waiting (this future is dropped), or they could never ask again
+        let asking = Asking { backend: self, vid };
         let answer = self.ask(&name, ip, Kind::Control).await;
+        drop(asking);
         let mut s = self.lock();
-        if let Some(v) = s.viewers.get_mut(vid) {
-            v.asking_control = false;
-        }
         answer.map_err(|r| r.as_str())?;
         // they may have left, someone else got control, or the owner hid the screen while the box was up
         if !s.viewers.contains_key(vid) || s.controller.is_some() || self.0.video.hidden() {
@@ -584,10 +598,12 @@ impl Backend {
 
     /// A message from a viewer's control channel: input only while the owner has given THEM control.
     pub fn control_input(&self, vid: &str, msg: &str) {
+        // held from the check until the input is sent: end_control waits for it, so no key is pressed after its release
+        let mut injector = self.0.injector.lock().unwrap();
         if self.lock().controller.as_deref() != Some(vid) || self.0.video.hidden() {
             return;
         }
-        let inputs = self.0.injector.lock().unwrap().handle(msg);
+        let inputs = injector.handle(msg);
         self.send_input(&inputs);
     }
 
@@ -610,8 +626,11 @@ impl Backend {
             }
             s.controller = None;
         }
-        let ups = self.0.injector.lock().unwrap().release_all();
-        self.send_input(&ups);
+        {
+            let mut injector = self.0.injector.lock().unwrap();
+            let ups = injector.release_all();
+            self.send_input(&ups);
+        }
         self.show_banner();
         self.notify();
     }
@@ -625,10 +644,10 @@ impl Backend {
         if self.0.config.test_pattern {
             // tests: never real input on the PC running them
             self.0.test_inputs.lock().unwrap().extend_from_slice(inputs);
-            return;
+        } else {
+            #[cfg(windows)]
+            crate::win::send_input(inputs);
         }
-        #[cfg(windows)]
-        crate::win::send_input(inputs);
     }
 
     /// Tests only: the input control would have sent so far.

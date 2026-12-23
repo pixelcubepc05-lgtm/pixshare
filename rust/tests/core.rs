@@ -514,6 +514,7 @@ async fn a_viewer_draws_and_sends_a_picture() {
     let _ = std::fs::remove_dir_all(path.parent().unwrap());
 }
 
+#[cfg(windows)]
 async fn send_when_open(ch: &Arc<dyn DataChannel>, text: &str) {
     for _ in 0..100 {
         if ch.ready_state().await.ok() == Some(webrtc::data_channel::RTCDataChannelState::Open) {
@@ -525,6 +526,7 @@ async fn send_when_open(ch: &Arc<dyn DataChannel>, text: &str) {
     panic!("the control channel never opened");
 }
 
+#[cfg(windows)]
 /// Waits until `f` holds (input arrives over the network, a moment later).
 async fn eventually(what: &str, f: impl Fn() -> bool) {
     for _ in 0..100 {
@@ -563,6 +565,16 @@ async fn a_viewer_controls_only_after_allow_and_the_owner_takes_it_back() {
     send_when_open(&ch, r#"{"t":"m","x":0.5,"y":0.5}"#).await;
     tokio::time::sleep(Duration::from_millis(300)).await;
     assert!(b.test_inputs().is_empty(), "no input before the owner allows control");
+
+    // a page that gives up waiting takes its box away and can ask again
+    let gave_up = ask();
+    wait_for_request(&b).await;
+    gave_up.abort();
+    eventually("the box goes away", || {
+        b.state()["requests"].as_array().unwrap().is_empty()
+    })
+    .await;
+    assert_eq!(control_status().await, "off");
 
     let asking = ask();
     let r = wait_for_request(&b).await;

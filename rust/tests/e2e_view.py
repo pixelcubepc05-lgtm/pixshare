@@ -118,4 +118,8 @@ async def main() -> int:
 
 
 if __name__ == "__main__":
-    sys.exit(asyncio.run(main()))
+    # Windows' default event loop can wait forever for a UDP socket to close when a packet arrives at that moment
+    # (aiortc closes its spare sockets just as PixShare's first packets come in); the selector loop doesn't.
+    loop = asyncio.SelectorEventLoop if sys.platform == "win32" else None
+    with asyncio.Runner(loop_factory=loop) as runner:
+        sys.exit(runner.run(asyncio.wait_for(main(), 120)))
